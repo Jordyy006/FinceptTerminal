@@ -1,0 +1,15 @@
+{
+  "team": "trading_intelligence",
+  "members": [
+    { "id": "market_context", "role": "Price, history, indicators, news context" },
+    { "id": "smc_analyst", "role": "Structure, liquidity, zones" },
+    { "id": "quant_analyst", "role": "Statistics and probabilities" },
+    { "id": "macro_analyst", "role": "Economy and events" },
+    { "id": "bull_analyst", "role": "Arguments for the bullish scenario" },
+    { "id": "bear_analyst", "role": "Arguments against the scenario" },
+    { "id": "risk_analyst", "role": "Invalidation and exposure" },
+    { "id": "red_team", "role": "Finds errors, fragile assumptions, missing data" }
+  ],
+  "output": "Final Decision Report: context, arguments, scenarios, risk, invalidations, sources",
+  "rule": "The report must be able to conclude that there is not enough evidence to act."
+}

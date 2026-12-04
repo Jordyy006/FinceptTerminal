@@ -932,6 +932,7 @@ list(APPEND NETWORK_SOURCES src/network/websocket/WebSocketClient.cpp)
 set(DATAHUB_SOURCES
     src/datahub/DataHub.cpp
     src/datahub/DataHubMetaTypes.cpp
+    src/datahub/Mt5Producer.cpp
 )
 
 # Auth
@@ -1914,6 +1915,7 @@ set(SCREEN_SOURCES
     src/screens/screener/ScreenerScreen.cpp
     src/screens/screener/ScreenerResultsModel.cpp
     src/screens/screener/ScreenerCriteriaBuilder.cpp
+    src/screens/smc/SmcLabScreen.cpp
     src/screens/docs/DocsScreen_Pages_Intro.cpp
     src/screens/docs/DocsScreen_Pages_Trading.cpp
     src/screens/docs/DocsScreen_Pages_Data.cpp

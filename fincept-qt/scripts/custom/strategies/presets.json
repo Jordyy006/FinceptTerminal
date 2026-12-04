@@ -1,0 +1,26 @@
+{
+  "presets": [
+    {
+      "name": "liquidity_sweep",
+      "description": "Sweep of equal highs/lows, CHoCH, displacement, return into order block.",
+      "require": {
+        "structure": ["CHOCH"],
+        "sweep": true,
+        "displacement": true,
+        "zone": "order_block",
+        "session": ["london", "newyork"]
+      },
+      "invalidate": { "structure": ["BOS"] }
+    },
+    {
+      "name": "fvg_continuation",
+      "description": "Displacement leaves an FVG, price returns to fill it in the direction of trend.",
+      "require": {
+        "structure": ["BOS"],
+        "displacement": true,
+        "zone": "fvg"
+      },
+      "invalidate": { "structure": ["CHOCH"] }
+    }
+  ]
+}

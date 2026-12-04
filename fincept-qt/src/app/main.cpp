@@ -39,6 +39,7 @@
 #include "core/window/WindowRegistry.h"
 #include "datahub/DataHub.h"
 #include "datahub/DataHubMetaTypes.h"
+#include "datahub/Mt5Producer.h"
 #include "datahub/TopicPolicy.h"
 #include "mcp/McpInit.h"
 #include "mcp/ProviderToolFormatSelfTest.h"
@@ -844,6 +845,11 @@ int main(int argc, char* argv[]) {
     fincept::services::RelationshipMapService::instance().ensure_registered_with_hub();
     fincept::services::ma::MAAnalyticsService::instance().ensure_registered_with_hub();
     fincept::wallet::TokenMetadataService::instance().load_from_storage();
+
+    // Custom SMC/MT5 producer. Read-only market data; it fetches nothing until
+    // a screen requests an `smc:*` topic. Allocated without a QObject parent so
+    // it outlives the DataHub singleton during static destruction.
+    fincept::datahub::DataHub::instance().register_producer(new fincept::datahub::Mt5Producer());
 
     // ── Pre-warm the dashboard topics ────────────────────────────────────────
     // The user spends real time on the login / setup / recovery flow before
