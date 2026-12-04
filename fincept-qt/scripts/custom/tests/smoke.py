@@ -174,6 +174,22 @@ def test_integrations_import():
     assert callable(mcp_bridge.call)
 
 
+def test_analyst_cli_entry_point():
+    """The terminal's `python` MCP tool runs scripts via their __main__ block."""
+    import subprocess
+    cli = ROOT / "analyst.py"
+    assert "__main__" in cli.read_text(encoding="utf-8")
+    out = subprocess.run([sys.executable, str(cli), "risk-size", "--equity", "10000",
+                          "--entry", "1.1", "--stop", "1.095"],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    payload = json.loads(out.stdout)
+    assert abs(payload["risk_budget"] - 100.0) < 1e-9
+    listed = subprocess.run([sys.executable, str(cli), "list"],
+                            capture_output=True, text=True, timeout=60)
+    assert set(json.loads(listed.stdout)["commands"]) >= {"risk-size", "journal-stats", "orchestrate"}
+
+
 def main() -> int:
     failures = 0
     for name, fn in list(globals().items()):

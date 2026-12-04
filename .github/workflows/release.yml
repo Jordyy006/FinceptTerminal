@@ -91,7 +91,7 @@ jobs:
           # archive instead of falling through to a stray system zlib (the
           # v4.1.0 "z.dll" failure mode). It's a copy, so the archive is intact.
           if [ ! -f "$ZLIB_DIR/lib/zlib.lib" ]; then
-            ALT="$(ls "$ZLIB_DIR"/lib/z*.lib 2>/dev/null | head -1 || true)"
+            ALT="$(ls "$ZLIB_DIR"/lib/*.lib 2>/dev/null | head -1 || true)"
             if [ -n "$ALT" ]; then cp "$ALT" "$ZLIB_DIR/lib/zlib.lib"; echo "Aliased $(basename "$ALT") -> zlib.lib"; fi
           fi
           if [ ! -f "$ZLIB_DIR/lib/zlib.lib" ]; then

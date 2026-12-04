@@ -78,6 +78,25 @@ python fincept-qt/scripts/custom/tests/smoke.py
 python -m compileall -q fincept-qt/scripts/custom
 ```
 
+## Built-in bot access
+
+The terminal's chat/agent can run any script under `scripts/` that exposes an
+`if __name__ == "__main__"` block, through the `python` core MCP tool
+(policy allows `custom/`; `tests/` and `test_*` are blocked). `analyst.py` is
+the entry point for the analytics engines:
+
+```
+python(action="search", query="analyst risk position size")
+python(action="run", script="analyst", args=["risk-size","--equity","10000",
+       "--entry","1.1000","--stop","1.0950"])
+python(action="run", script="analyst", args=["journal-stats","--trades","-"],
+       stdin="[...journal entries...]")
+```
+
+Subcommands: `list`, `risk-size`, `risk-check`, `journal-stats`,
+`r-multiple`, `autopsy`, `monte-carlo`, `walk-forward`, `orchestrate`.
+Everything is read-only: no order, no account write.
+
 ## Data sources and limits
 
 - **MT5** — requires the `MetaTrader5` Python package and a running terminal
