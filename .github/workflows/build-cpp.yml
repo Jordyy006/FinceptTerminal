@@ -11,6 +11,12 @@ env:
   # Qt6SerialPort; without it linuxdeploy/macdeployqt/windeployqt fail resolving
   # libQt6SerialPort. The app doesn't use serial GPS — this just satisfies deploy.
   QT_MODULES: "qtcharts qtwebsockets qtmultimedia qtwebengine qtwebchannel qtpositioning qtserialport"
+  # build-cpp.yml is a smoke build, not the release pipeline. Embedding
+  # python.org's Python.framework and then deep ad-hoc re-signing it makes
+  # `codesign --verify --deep --strict` fail with "embedded framework contains
+  # modified or invalid version". The app falls back to the system interpreter,
+  # so bundling stays off here; release.yml owns that step.
+  EMBED_PYTHON_FRAMEWORK: "0"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
@@ -29,13 +35,11 @@ jobs:
             cmake_extra: ""
 
           # ---- Windows ARM64 ----
-          - os: windows-2022
-            arch: arm64
-            platform: Windows
-            artifact: FinceptTerminal-Windows-arm64
-            exe: FinceptTerminal.exe
-            qt_arch: win64_msvc2022_arm64_cross_compiled
-            cmake_extra: "-A ARM64"
+          # Not built: Qt 6.8 does not publish qtwebengine for
+          # win64_msvc2022_arm64_cross_compiled ("The packages
+          # ['qtwebengine'] were not found while parsing XML"), and the app
+          # links QtWebEngine. Re-add this leg only when Qt ships WebEngine
+          # for Windows on ARM.
 
           # ---- Linux x64 ----
           # qt_arch is NOT empty: this leg used to skip install-qt-action and
@@ -125,6 +129,31 @@ jobs:
             pkg-config zip
           echo "CC=gcc-12"  >> "$GITHUB_ENV"
           echo "CXX=g++-12" >> "$GITHUB_ENV"
+
+      # ---- OpenSSL for the macOS Intel cross-build ----
+      # macos-15 runners are arm64, so Homebrew's openssl is arm64 only and the
+      # x86_64 link dies with "ignoring file ... found architecture 'arm64'" +
+      # undefined _BN_* symbols from HyperliquidSigner. Build a static x86_64
+      # libcrypto once (~3 min) so nothing arm64 leaks into the Intel binary.
+      - name: Build x86_64 OpenSSL (macOS Intel)
+        if: runner.os == 'macOS' && matrix.arch == 'x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          OPENSSL_VER=3.0.15
+          PREFIX="$RUNNER_TEMP/openssl-x86_64"
+          URL="https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VER}/openssl-${OPENSSL_VER}.tar.gz"
+          curl -fsSL "$URL" -o "$RUNNER_TEMP/openssl.tar.gz" \
+            || curl -fsSL "https://www.openssl.org/source/openssl-${OPENSSL_VER}.tar.gz" \
+                 -o "$RUNNER_TEMP/openssl.tar.gz"
+          tar xzf "$RUNNER_TEMP/openssl.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/openssl-${OPENSSL_VER}"
+          ./Configure darwin64-x86_64-cc no-shared no-tests \
+            --prefix="$PREFIX" --openssldir="$PREFIX/ssl"
+          make -j"$(sysctl -n hw.ncpu)"
+          make install_sw
+          lipo -info "$PREFIX/lib/libcrypto.a"
+          echo "OPENSSL_ROOT_DIR=$PREFIX" >> "$GITHUB_ENV"
 
       # ---- OpenSSL + zlib dev libs (Windows) ----
       # windows-2022 runners ship only the "Light" OpenSSL (no .lib files).
@@ -703,7 +732,7 @@ jobs:
           bash "${GITHUB_WORKSPACE}/.github/scripts/sync_scripts.sh" scripts "${APP_BUNDLE}/Contents/Resources/scripts"
 
           # ── Embed Python.framework (tag builds only — skip on push) ───────
-          if [ "$IS_TAG" = "true" ]; then
+          if [ "$IS_TAG" = "true" ] && [ "${EMBED_PYTHON_FRAMEWORK:-0}" = "1" ]; then
             PY_FRAMEWORK=""
             for candidate in \
               "/Library/Frameworks/Python.framework" \
@@ -715,8 +744,12 @@ jobs:
             mkdir -p "${BUNDLE_FRAMEWORKS}"
             if [ -n "${PY_FRAMEWORK}" ]; then
               echo "Embedding Python.framework from: ${PY_FRAMEWORK}"
-              rsync -a --copy-unsafe-links "${PY_FRAMEWORK}/" "${BUNDLE_FRAMEWORKS}/Python.framework/" 2>/dev/null || \
-                cp -R "${PY_FRAMEWORK}" "${BUNDLE_FRAMEWORKS}/" 2>/dev/null || true
+              # ditto is the Apple-blessed way to copy a bundle: it preserves
+              # the Versions/Current symlink and the framework's version
+              # metadata. rsync --copy-unsafe-links duplicated Info.plist and
+              # produced "embedded framework contains modified or invalid
+              # version" at codesign --verify time.
+              ditto "${PY_FRAMEWORK}" "${BUNDLE_FRAMEWORKS}/Python.framework"
               find "${BUNDLE_FRAMEWORKS}/Python.framework" -name "PrivateHeaders" -type l \
                 ! -exec test -e {} \; -delete 2>/dev/null || true
               PY_VER="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
@@ -729,6 +762,12 @@ jobs:
 
           # ── Run macdeployqt on the fully staged bundle (tag builds only) ──
           if [ "$IS_TAG" = "true" ] && [ -x "$MACDEPLOYQT" ]; then
+            # Drop SQL drivers whose client libraries are not installed on the
+            # runner (libmimerapi, libiodbc, libpq). macdeployqt otherwise
+            # prints "ERROR: no file at ..." for each and exits non-zero.
+            rm -f "${APP_BUNDLE}/Contents/PlugIns/sqldrivers/libqsqlmimer.dylib" \
+                  "${APP_BUNDLE}/Contents/PlugIns/sqldrivers/libqsqlodbc.dylib" \
+                  "${APP_BUNDLE}/Contents/PlugIns/sqldrivers/libqsqlpsql.dylib" 2>/dev/null || true
             echo "Running macdeployqt on ${APP_BUNDLE}"
             "$MACDEPLOYQT" "${APP_BUNDLE}" -verbose=1 || \
               echo "::warning::macdeployqt exited non-zero — continuing to codesign"
