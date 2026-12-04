@@ -50,7 +50,7 @@ void Mt5Producer::refresh(const QStringList& topics) {
 
     for (const QString& topic : topics) {
         if (topic.startsWith("smc:candle:") || topic.startsWith("smc:analysis:")) {
-            const QStringList parts = topic.split(':');
+            const QStringList parts = topic.split(QLatin1Char(':'));
             if (parts.size() != 4 || parts.at(2).isEmpty() || parts.at(3).isEmpty())
                 continue;
             snapshots.insert(parts.at(2) + QLatin1Char('|') + parts.at(3));
