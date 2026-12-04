@@ -827,6 +827,15 @@ jobs:
     if: "!cancelled() && needs.build.result == 'success'"
 
     steps:
+      # This job only aggregates artifacts, so it never checked out the repo -
+      # and then called .github/scripts/sync_scripts.sh, which therefore did
+      # not exist (exit 127). Fetch just that directory.
+      - name: Checkout sync_scripts.sh
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
       - name: Download macOS arm64
         uses: actions/download-artifact@v4
         with:
