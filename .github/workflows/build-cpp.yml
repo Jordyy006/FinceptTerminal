@@ -819,9 +819,15 @@ jobs:
           retention-days: 30
 
   # ---- macOS Universal Binary ----
+  # Runs on Linux on purpose. This job only merges two thin Mach-O slices with
+  # lipo and tars the result - no codesign, no macdeployqt, no Xcode. Keeping it
+  # on a macOS arm64 runner meant it was cancelled twice in a row with "The job
+  # was not acquired by Runner of type hosted" while GitHub reported macOS arm64
+  # capacity constraints, so the whole workflow went red even though all four
+  # builds were green. llvm-lipo writes the same fat Mach-O.
   macos-universal:
     needs: build
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     name: macOS Universal
     # Only run if ALL build matrix jobs succeeded (not just "didn't fail")
     if: "!cancelled() && needs.build.result == 'success'"
@@ -857,7 +863,23 @@ jobs:
 
       - name: Create Universal Binary
         run: |
-          # Locate the binary — may be inside a .app bundle or at the top level
+          # lipo exists on macOS; on the Linux runner use LLVM's reimplementation.
+          LIPO="$(command -v lipo || true)"
+          if [ -z "$LIPO" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq llvm
+            LIPO="$(command -v llvm-lipo || command -v llvm-lipo-18 || true)"
+            if [ -z "$LIPO" ]; then
+              LIPO="$(ls /usr/lib/llvm-*/bin/llvm-lipo 2>/dev/null | head -1)"
+            fi
+          fi
+          if [ -z "$LIPO" ] || [ ! -x "$LIPO" ]; then
+            echo "::error::No lipo implementation found" >&2
+            exit 1
+          fi
+          echo "Using lipo: $LIPO"
+
+          # Locate the binary - may be inside a .app bundle or at the top level
           find_bin() {
             local base="$1"
             if [ -f "$base/FinceptTerminal" ]; then
@@ -876,22 +898,22 @@ jobs:
           echo "x64   binary: $X64_BIN"
 
           # Verify the two binaries are actually different architectures before lipo
-          ARM64_ARCH=$(lipo -archs "$ARM64_BIN")
-          X64_ARCH=$(lipo -archs "$X64_BIN")
+          ARM64_ARCH=$("$LIPO" -archs "$ARM64_BIN")
+          X64_ARCH=$("$LIPO" -archs "$X64_BIN")
           echo "arm64 artifact arch: $ARM64_ARCH"
           echo "x64   artifact arch: $X64_ARCH"
           if [ "$ARM64_ARCH" = "$X64_ARCH" ]; then
-            echo "::error::Both binaries report the same architecture ($ARM64_ARCH) — cannot create universal binary" >&2
+            echo "::error::Both binaries report the same architecture ($ARM64_ARCH) - cannot create universal binary" >&2
             exit 1
           fi
 
           mkdir -p dist
-          lipo -create "$ARM64_BIN" "$X64_BIN" -output dist/FinceptTerminal
+          "$LIPO" -create "$ARM64_BIN" "$X64_BIN" -output dist/FinceptTerminal
           chmod +x dist/FinceptTerminal
           cp -r arm64/resources dist/resources 2>/dev/null || true
           bash "${GITHUB_WORKSPACE}/.github/scripts/sync_scripts.sh" arm64/scripts dist/scripts
           file dist/FinceptTerminal
-          lipo -info dist/FinceptTerminal
+          "$LIPO" -info dist/FinceptTerminal
           ls -lh dist/FinceptTerminal
           # Tar to preserve execute permissions
           tar -czf dist.tar.gz -C dist .
