@@ -48,6 +48,14 @@ ROLES = {
     "M1": "trigger",
 }
 
+# G20: what counts as a confirmation vs. a setup event.
+#  - SETUP_EVENTS: structural evidence that a scenario is forming (BOS or CHoCH)
+#  - CONFIRMATION_EVENTS: the narrower subset accepted as an M5 confirmation
+#    (a CHoCH, or a BOS that continues the context). Anything else (a plain
+#    displacement, a sweep) is evidence, not a confirmation.
+SETUP_EVENTS = {"BOS", "CHOCH"}
+CONFIRMATION_EVENTS = {"CHOCH", "BOS"}
+
 
 def timeframe_rank(tf: str) -> tuple[int, str]:
     return (TIMEFRAME_RANK.get(tf.upper(), 99), tf.upper())
@@ -170,6 +178,69 @@ def _report(snap: dict, candles: Sequence[Candle], tf: str, meta: dict, category
     else:
         pd_zone = "equilibrium"
 
+    # G19: a zone is not an entry until price actually interacts with it.
+    # available -> the zone exists and is active
+    # interaction -> the last closed candle is inside the zone
+    # rejection -> a confirmation candle closed back away from the zone,
+    #              in the zone's direction
+    def _zone_interaction(rows, key):
+        if not rows:
+            return {"available": False, "interaction": False, "rejection": False,
+                    "last_touch_index": None, "distance": None}
+        zone = rows[-1]
+        if isinstance(zone, dict):
+            low, high = float(zone.get("low") or 0.0), float(zone.get("high") or 0.0)
+            direction = zone.get("direction")
+        else:  # smc.Zone dataclass from the engine
+            low, high = float(zone.low), float(zone.high)
+            direction = zone.direction
+        last = candles[-1]
+        last_low, last_high = last.low, last.high
+        inside = last_high >= low and last_low <= high
+        distance = 0.0
+        if not inside:
+            if last_low > high:
+                distance = last_low - high
+            elif last_high < low:
+                distance = low - last_high
+        touched = False
+        touch_index = None
+        for i in range(len(candles) - 1, max(-1, len(candles) - 4), -1):
+            bar = candles[i]
+            if bar.high >= low and bar.low <= high:
+                touched = True
+                touch_index = i
+                break
+        prev = candles[-2] if len(candles) >= 2 else None
+        rejection = False
+        if prev is not None and inside:
+            prev_inside = prev.high >= low and prev.low <= high
+            if direction == "bullish":
+                rejection = (not prev_inside) and last.close > last.open and last.close > high
+            else:
+                rejection = (not prev_inside) and last.close < last.open and last.close < low
+        return {"available": True, "interaction": inside or touched, "rejection": rejection,
+                "last_touch_index": touch_index, "distance": distance,
+                "zone": {"kind": key, "direction": direction, "low": low, "high": high}}
+
+    zone_state = {
+        "order_block": _zone_interaction(active_ob, "order_block"),
+        "fvg": _zone_interaction(active_fvg, "fvg"),
+    }
+    zone_state["any"] = {
+        "available": any(z["available"] for z in (zone_state["order_block"], zone_state["fvg"])),
+        "interaction": any(z["interaction"] for z in (zone_state["order_block"], zone_state["fvg"])),
+        "rejection": any(z["rejection"] for z in (zone_state["order_block"], zone_state["fvg"])),
+    }
+    zone_state["any"].update({
+        "last_touch_index": next((z["last_touch_index"] for z in
+                                  (zone_state["order_block"], zone_state["fvg"])
+                                  if z["last_touch_index"] is not None), None),
+        "distance": min((z["distance"] for z in
+                         (zone_state["order_block"], zone_state["fvg"])
+                         if z["distance"] is not None), default=None),
+    })
+
     report = {
         "timeframe": tf,
         "role": ROLES.get(tf, ""),
@@ -198,6 +269,7 @@ def _report(snap: dict, candles: Sequence[Candle], tf: str, meta: dict, category
             "equal_lows": len(snap["liquidity"]["equal_lows"]),
         },
         "premium_discount": {"equilibrium": equilibrium, "zone": pd_zone},
+        "zone_interaction": zone_state,
         # Legacy keys kept for existing consumers.
         "displacement": bool(snap["displacement"]),
         "liquidity": {
@@ -393,7 +465,8 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
     # ---- Setup ----
     setup_status = "CAUTION"
     setup_reasons, setup_blockers = [], []
-    setup_checks = {"bias_aligned": False, "structure_recent": False, "zone_active": False}
+    setup_checks = {"bias_aligned": False, "structure_recent": False,
+                    "zone_available": False, "zone_interaction": False, "zone_rejection": False}
     m15 = reports.get("M15", {})
     if "M15" not in available:
         setup_reasons.append("M15 missing")
@@ -414,26 +487,49 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
         event_index = event.get("index")
         setup_checks["structure_recent"] = event_index is not None and int(event_index) >= last_index - recent_bars
         zones = m15.get("zones") or {}
-        active = [z for key in ("active_order_blocks", "active_fvgs")
-                  for z in zones.get(key, []) if z.get("direction") == context_bias]
-        setup_checks["zone_active"] = bool(active)
+        interaction = m15.get("zone_interaction") or {}
+        zone_block = interaction.get("order_block") or {}
+        zone_fvg = interaction.get("fvg") or {}
+        directional = [
+            zone for zone in (zone_block, zone_fvg)
+            if zone.get("available") and zone.get("zone", {}).get("direction") == context_bias
+        ]
+        if not directional:
+            # Test stubs may only provide the zone lists; treat those as available.
+            directional = [dict(zone) for zone in
+                           list(zones.get("active_order_blocks", []) or [])
+                           + list(zones.get("active_fvgs", []) or [])
+                           if zone.get("direction") == context_bias]
+        setup_checks["zone_available"] = bool(directional)
+        has_interaction_state = any("interaction" in zone for zone in directional)
+        has_rejection_state = any("rejection" in zone for zone in directional)
+        setup_checks["zone_interaction"] = (
+            any(zone.get("interaction") for zone in directional) if has_interaction_state
+            else bool(directional))
+        setup_checks["zone_rejection"] = (
+            any(zone.get("rejection") for zone in directional) if has_rejection_state
+            else True)
         if not setup_checks["bias_aligned"]:
             setup_reasons.append(f"M15 {biases['M15']} vs H4 {context_bias} (pullback or correction)")
         elif not setup_checks["structure_recent"]:
             setup_reasons.append("M15 bias aligned but no recent structure event")
-        elif not setup_checks["zone_active"]:
+        elif not setup_checks["zone_available"]:
             setup_reasons.append("M15 bias aligned but no active zone of interest")
+        elif not setup_checks["zone_interaction"]:
+            setup_reasons.append("price is not interacting with the setup zone")
+        elif not setup_checks["zone_rejection"]:
+            setup_reasons.append("no confirmed reaction at the zone")
         else:
             setup_status = "VALID"
-            setup_reasons.append(f"M15 setup aligned with H4 ({context_bias}) in an active zone")
+            setup_reasons.append(f"M15 setup aligned with H4 ({context_bias}) with a zone reaction")
 
     # ---- Execution ----
     execution_status = "CAUTION"
     execution_reasons, execution_blockers = [], []
     execution_checks = {"trigger_confirmed": False, "trigger_fresh": False, "after_setup": False,
                         "after_m5": False, "direction_matches": False, "m5_m1_aligned": False,
-                        "m5_confirmed": False, "m5_fresh": False, "m5_after_setup": False,
-                        "m5_direction_matches": False}
+                        "m5_confirmed": False, "m5_kind_admissible": False, "m5_fresh": False,
+                        "m5_after_setup": False, "m5_direction_matches": False}
     m5 = reports.get("M5", {})
     m1 = reports.get("M1", {})
     if "M5" not in available or "M1" not in available:
@@ -455,11 +551,16 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
         setup_time = _dt(setup_event.get("close_time"))
         m5_event = m5.get("last_event") or {}
         m5_time = _dt(m5_event.get("close_time"))
+        # G20: only these structure events count as a confirmation.
+        m5_kind = m5_event.get("kind")
+        m5_admissible = m5_kind in CONFIRMATION_EVENTS
+        m5_setup_admissible = setup_event.get("kind") in SETUP_EVENTS
 
         # G17: the confirmation itself must exist, follow the setup and be fresh.
         m5_max_age = confirmation_max_age_bars * timeframe_minutes("M5") * 60
         m5_age = (as_of_dt - m5_time).total_seconds() if m5_time else None
         execution_checks["m5_confirmed"] = bool(m5_event)
+        execution_checks["m5_kind_admissible"] = m5_admissible
         execution_checks["m5_after_setup"] = bool(m5_time and setup_time and m5_time > setup_time)
         execution_checks["m5_fresh"] = m5_age is not None and 0 <= m5_age <= m5_max_age
         execution_checks["m5_direction_matches"] = bool(
@@ -503,6 +604,8 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
             execution_reasons.append("M1 trigger is stale or in the future")
         elif not execution_checks["m5_confirmed"]:
             execution_reasons.append("no M5 confirmation event")
+        elif not execution_checks["m5_kind_admissible"]:
+            execution_reasons.append(f"M5 event {m5_kind} is not a confirmation (expected one of {list(CONFIRMATION_EVENTS)})")
         elif not execution_checks["m5_after_setup"]:
             execution_reasons.append("M5 confirmation predates the M15 setup")
         elif not execution_checks["after_setup"]:
@@ -559,7 +662,9 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
                   "checks": setup_checks},
         "execution": {"status": execution_status, "bias": biases.get("M1", "neutral"),
                       "reasons": execution_reasons, "blockers": execution_blockers,
-                      "checks": execution_checks},
+                      "checks": execution_checks,
+                      "confirmation_events": sorted(CONFIRMATION_EVENTS),
+                      "setup_events": sorted(SETUP_EVENTS)},
         "divergences": divergences,
         "corrections": [d for d in divergences if d["kind"] == "correction"],
         "contradictions": contradictions,

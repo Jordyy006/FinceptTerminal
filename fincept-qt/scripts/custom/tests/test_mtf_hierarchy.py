@@ -126,7 +126,8 @@ DEFAULT_EVENT_TIMES = {"H4": "08:00:00", "H1": "09:00:00", "M15": "09:45:00",
 
 def _report(tf, bias, kind="BOS", stale=False, status="VALID", price=1.1000, count=100,
             event_close=None, event_time=None, last_index=99, ob=0, fvg=0,
-            disp_index=None, disp_time=None, disp_direction=None, no_event=False):
+            disp_index=None, disp_time=None, disp_direction=None, no_event=False,
+            zone_state=None):
     event_time = event_time or f"2026-01-01T{DEFAULT_EVENT_TIMES.get(tf, '09:00:00')}Z"
     event_close = price if event_close is None else event_close
     zone_ob = [{"kind": "order_block", "direction": bias, "low": price - 0.01,
@@ -143,6 +144,36 @@ def _report(tf, bias, kind="BOS", stale=False, status="VALID", price=1.1000, cou
                         "open": d_open, "close": d_close,
                         "direction": disp_direction or "bullish",
                         "body": abs(d_close - d_open)}
+    last_bar = {"open": price, "high": price + 0.005, "low": price - 0.005, "close": price}
+    prev_bar = {"open": price, "high": price + 0.005, "low": price - 0.005, "close": price}
+    zone = {"kind": "order_block", "direction": bias, "low": price - 0.02, "high": price + 0.02}
+    zone_interaction = {"order_block": {"available": False, "interaction": False,
+                                        "rejection": False, "last_touch_index": None,
+                                        "distance": None},
+                        "fvg": {"available": False, "interaction": False, "rejection": False,
+                                "last_touch_index": None, "distance": None},
+                        "any": {"available": False, "interaction": False, "rejection": False}}
+    if zone_state is not None and not isinstance(zone_state, bool):
+        low, high = zone["low"], zone["high"]
+        inside = last_bar["high"] >= low and last_bar["low"] <= high
+        prev_inside = prev_bar["high"] >= low and prev_bar["low"] <= high
+        rejection = False
+        if inside:
+            if bias == "bullish":
+                rejection = (not prev_inside) and last_bar["close"] > last_bar["open"] and last_bar["close"] > high
+            else:
+                rejection = (not prev_inside) and last_bar["close"] < last_bar["open"] and last_bar["close"] < low
+        state = zone_state if isinstance(zone_state, dict) else {"available": True, "interaction": True}
+        available = state.get("available", True)
+        interaction = state.get("interaction", inside)
+        rejection = state.get("rejection", rejection)
+        zone_interaction = {"order_block": {"available": available, "interaction": interaction,
+                                            "rejection": rejection, "last_touch_index": 98,
+                                            "distance": 0.0, "zone": zone},
+                            "fvg": {"available": False, "interaction": False, "rejection": False,
+                                    "last_touch_index": None, "distance": None},
+                            "any": {"available": available, "interaction": interaction,
+                                    "rejection": rejection}}
     return {
         "timeframe": tf, "role": mtf.ROLES.get(tf, ""), "bias": bias,
         "last_event": None if no_event else {
@@ -153,6 +184,7 @@ def _report(tf, bias, kind="BOS", stale=False, status="VALID", price=1.1000, cou
         "last_close_time": "2026-01-01T10:00:00Z",
         "zones": {"order_blocks": len(zone_ob), "fvgs": len(zone_fvg),
                   "active_order_blocks": zone_ob, "active_fvgs": zone_fvg},
+        "zone_interaction": zone_interaction,
         "events": {"displacement": 1 if displacement else 0,
                    "last_displacement": displacement,
                    "last_displacement_index": displacement["index"] if displacement else None,
@@ -175,9 +207,11 @@ def _run_confluence(reports, swings=None, as_of="2026-01-01T10:00:00Z"):
         mtf.per_timeframe_report = original
 
 
-def _base(bear=True):
+def _base(bear=True, zone_state=True):
     bias = "bearish" if bear else "bullish"
-    return {tf: _report(tf, bias, ob=1 if tf == "M15" else 0) for tf in HIERARCHY}
+    return {tf: _report(tf, bias, ob=1 if tf == "M15" else 0,
+                        zone_state=zone_state if tf == "M15" else None)
+            for tf in HIERARCHY}
 
 
 def test_h4_bearish_and_m1_bullish_is_caution_not_reject():
@@ -322,13 +356,79 @@ def test_g14_trigger_before_the_setup_does_not_validate_execution():
 
 
 def test_g15_aligned_m15_without_a_zone_is_not_a_setup():
-    reports = _base()
-    reports["M15"] = _report("M15", "bearish", ob=0, fvg=0, kind="BOS")
+    reports = _base(zone_state=False)
+    reports["M15"] = _report("M15", "bearish", ob=0, fvg=0, kind="BOS", zone_state=False)
     result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
     assert result["setup"]["checks"]["bias_aligned"] is True
-    assert result["setup"]["checks"]["zone_active"] is False
+    assert result["setup"]["checks"]["zone_available"] is False
     assert result["setup"]["status"] == "CAUTION"
     assert any("no active zone" in reason for reason in result["setup"]["reasons"])
+
+
+# ---------------------------------------------------------------------------
+# G19 / G20
+# ---------------------------------------------------------------------------
+
+
+def test_g19_available_zone_without_interaction_is_caution():
+    reports = _base()
+    reports["M15"] = _report("M15", "bearish", kind="CHOCH", ob=1,
+                             zone_state={"available": True, "interaction": False, "rejection": False})
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    checks = result["setup"]["checks"]
+    assert checks["zone_available"] is True
+    assert checks["zone_interaction"] is False
+    assert checks["zone_rejection"] is False
+    assert result["setup"]["status"] == "CAUTION"
+    assert any("not interacting" in reason for reason in result["setup"]["reasons"])
+
+
+def test_g19_interaction_without_rejection_is_caution():
+    reports = _base()
+    reports["M15"] = _report("M15", "bearish", kind="CHOCH", ob=1,
+                             zone_state={"available": True, "interaction": True, "rejection": False})
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    checks = result["setup"]["checks"]
+    assert checks["zone_available"] is True
+    assert checks["zone_interaction"] is True
+    assert checks["zone_rejection"] is False
+    assert result["setup"]["status"] == "CAUTION"
+    assert any("no confirmed reaction" in reason for reason in result["setup"]["reasons"])
+
+
+def test_g19_zone_reaction_is_a_setup():
+    reports = _base()
+    reports["M15"] = _report("M15", "bearish", kind="CHOCH", ob=1,
+                             zone_state={"available": True, "interaction": True, "rejection": True})
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    checks = result["setup"]["checks"]
+    assert all(checks[key] for key in ("zone_available", "zone_interaction", "zone_rejection"))
+    assert result["setup"]["status"] == "VALID"
+
+
+def test_g20_m5_kind_is_reported():
+    reports = _base()
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert set(result["execution"]["confirmation_events"]) == {"BOS", "CHOCH"}
+    assert set(result["execution"]["setup_events"]) == {"BOS", "CHOCH"}
+    assert result["execution"]["checks"]["m5_kind_admissible"] is True
+
+
+def test_g20_non_admissible_m5_event_is_caution():
+    reports = _base()
+    reports["M5"] = _report("M5", "bearish", kind="displacement", event_time="2026-01-01T09:50:00Z")
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["execution"]["checks"]["m5_kind_admissible"] is False
+    assert result["execution"]["status"] == "CAUTION"
+    assert any("is not a confirmation" in reason for reason in result["execution"]["reasons"])
+
+
+def test_g20_sweep_is_not_a_confirmation():
+    reports = _base()
+    reports["M5"] = _report("M5", "bearish", kind="sweep", event_time="2026-01-01T09:50:00Z")
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["execution"]["checks"]["m5_kind_admissible"] is False
+    assert result["execution"]["status"] == "CAUTION"
 
 
 def test_g14_g15_complete_chronological_setup_reaches_valid():
