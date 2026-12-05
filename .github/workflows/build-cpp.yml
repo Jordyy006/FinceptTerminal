@@ -439,16 +439,30 @@ jobs:
           done
 
           # ----------------------------------------------------------------
-          # OpenSSL DLLs — Qt6::Network requires these for HTTPS.
-          # Qt 6.x ships them in its own bin/ directory.
+          # OpenSSL DLLs - Qt6::Network (qopensslbackend.dll) requires these
+          # at runtime. They come from vcpkg and CMake also copies them next
+          # to the exe in build/Release; Qt's own bin/ does NOT contain them
+          # on this runner. Searching only QT_BIN used to ship an artifact
+          # without libcrypto-3-x64.dll that failed to start.
           # ----------------------------------------------------------------
           for ssl_dll in \
             libssl-3-x64.dll libcrypto-3-x64.dll \
             libssl-3.dll     libcrypto-3.dll \
             libssl-1_1-x64.dll libcrypto-1_1-x64.dll; do
-            if [ -f "${QT_BIN}/${ssl_dll}" ] && [ ! -f "dist/${ssl_dll}" ]; then
-              cp "${QT_BIN}/${ssl_dll}" dist/
-              echo "Copied ${ssl_dll}"
+            [ -f "dist/${ssl_dll}" ] && continue
+            for ssl_dir in "build/Release" "${OPENSSL_ROOT_DIR:-}/bin" "${QT_BIN}" "${VCPKG_ROOT:-}/installed/x64-windows/bin"; do
+              [ -n "$ssl_dir" ] || continue
+              if [ -f "${ssl_dir}/${ssl_dll}" ]; then
+                cp "${ssl_dir}/${ssl_dll}" dist/
+                echo "Copied ${ssl_dll} from ${ssl_dir}"
+                break
+              fi
+            done
+          done
+          for ssl_dll in libcrypto-3-x64.dll libssl-3-x64.dll; do
+            if [ ! -f "dist/${ssl_dll}" ]; then
+              echo "::error::OpenSSL runtime ${ssl_dll} is missing - the app would not start" >&2
+              exit 1
             fi
           done
 
