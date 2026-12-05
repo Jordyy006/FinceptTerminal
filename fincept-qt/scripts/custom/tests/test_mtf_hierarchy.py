@@ -35,6 +35,32 @@ def test_newyork_dst_changes_the_session():
     assert session_of("2026-07-15T21:30:00Z") == "other"
 
 
+def test_dst_transitions_when_london_and_newyork_differ():
+    from datetime import datetime, timezone
+
+    from smc import london_offset_hours, newyork_offset_hours
+
+    def utc(y, m, d):
+        return datetime(y, m, d, 12, tzinfo=timezone.utc)
+
+    # 2026: US switches on 8 March, the EU on 29 March. Between the two New York
+    # is EDT while London is still GMT.
+    mid_march = utc(2026, 3, 15)
+    assert london_offset_hours(mid_march) == 0
+    assert newyork_offset_hours(mid_march) == -4
+    # US falls back on 1 November, the EU on 25 October: between the two,
+    # London is GMT while New York is still EDT.
+    late_october = utc(2026, 10, 27)
+    assert london_offset_hours(late_october) == 0
+    assert newyork_offset_hours(late_october) == -4
+    # 21:30 UTC is 17:30 EDT (closed) on 27 Oct, 16:30 EST (open) on 3 Nov.
+    assert session_of("2026-10-27T21:30:00Z") == "other"
+    assert session_of("2026-11-03T21:30:00Z") == "newyork"
+    # Both standard time after the two transitions.
+    assert london_offset_hours(utc(2026, 12, 1)) == 0
+    assert newyork_offset_hours(utc(2026, 12, 1)) == -5
+
+
 def test_instrument_profiles():
     assert session_of("2026-01-15T03:00:00Z", "synthetic") == "continuous"
     assert session_of("2026-01-15T03:00:00Z", "crypto") == "continuous"
@@ -140,12 +166,61 @@ def test_m1_choch_without_breaking_protected_level_is_still_correction():
 
 def test_structural_break_with_counter_choch_is_reject():
     reports = _base()
+    # A confirmed H1 CHoCH beyond the protected level is a structural
+    # contradiction (not just a price incursion).
+    reports["H1"] = _report("H1", "bullish", kind="CHOCH", price=1.30)
     reports["M5"] = _report("M5", "bullish", kind="CHOCH", price=1.30)
     reports["M1"] = _report("M1", "bullish", kind="CHOCH", price=1.30)
     result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
     assert result["broke_protected"] is True
     assert result["verdict"] == "REJECT", result["verdict"]
-    assert {d["timeframe"] for d in result["contradictions"]} == {"M5", "M1"}
+    assert "H1" in {d["timeframe"] for d in result["contradictions"]}
+    assert result["structure_events"]["level_breach"]["confirmed_structure"] is True
+
+
+def test_level_breach_by_m1_alone_is_caution():
+    """A M1 close beyond a H4 level is not a H4 invalidation."""
+    reports = _base()
+    reports["M1"] = _report("M1", "bullish", kind="CHOCH", price=1.30)
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["broke_protected"] is True
+    assert result["verdict"] == "CAUTION", result["verdict"]
+    assert result["contradictions"] == []
+    assert result["structure_events"]["level_breach"] is not None
+    assert result["structure_events"]["level_breach"]["confirmed_structure"] is False
+    assert result["structure_events"]["htf_invalidation"] is None
+
+
+def test_h1_influences_but_does_not_veto():
+    reports = _base()
+    reports["H1"] = _report("H1", "bullish", kind="CHOCH")  # no level breach
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["intermediate"]["status"] == "CAUTION"
+    assert result["verdict"] == "CAUTION", result["verdict"]
+
+
+def test_h1_alignment_validates_the_context():
+    result = _run_confluence(_base(), swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["intermediate"]["status"] == "VALID"
+
+
+def test_htf_invalidation_needs_h4_choch_and_a_contradiction():
+    reports = _base()
+    reports["H4"] = _report("H4", "bearish", kind="CHOCH")
+    reports["H1"] = _report("H1", "bullish", kind="CHOCH", price=1.30)
+    reports["M1"] = _report("M1", "bullish", kind="CHOCH", price=1.30)
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["broke_protected"] is True
+    assert result["structure_events"]["htf_invalidation"] is not None
+    assert result["verdict"] == "REJECT"
+
+
+def test_h4_choch_alone_is_not_invalidation():
+    reports = _base()
+    reports["H4"] = _report("H4", "bearish", kind="CHOCH")
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["structure_events"]["htf_invalidation"] is None
+    assert result["verdict"] == "CAUTION"
 
 
 def test_validator_reject_on_h4_invalidates_the_context():

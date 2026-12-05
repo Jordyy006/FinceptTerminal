@@ -119,6 +119,7 @@ class SmcLabScreen : public QWidget {
     QCheckBox* cb_provisional_ = nullptr;
     QTableWidget* mtf_table_ = nullptr;
     QLabel* context_label_ = nullptr;
+    QLabel* intermediate_label_ = nullptr;
     QLabel* setup_label_ = nullptr;
     QLabel* execution_label_ = nullptr;
 

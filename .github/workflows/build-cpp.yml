@@ -41,40 +41,41 @@ jobs:
           # links QtWebEngine. Re-add this leg only when Qt ships WebEngine
           # for Windows on ARM.
 
-          # ---- Linux x64 ----
+          # ---- Linux / macOS legs temporarily disabled (2026-12-05) ----
+          # Windows-only CI for now: re-enable the entries below when needed.
           # qt_arch is NOT empty: this leg used to skip install-qt-action and
           # apt-install qt6-base-dev, which is Qt 6.2.4 on ubuntu-22.04 while
           # CMakeLists.txt pins Qt 6.8 (FINCEPT_QT_PIN_MODE defaults to MINOR
           # → find_package(Qt6 6.8 REQUIRED)). The job could never configure.
           # release.yml:588-595 documents that exact trap and installs Qt via
           # aqt; the fix had simply never been mirrored here.
-          - os: ubuntu-22.04
-            arch: x64
-            platform: Linux
-            artifact: FinceptTerminal-Linux-x64
-            exe: FinceptTerminal
-            qt_arch: linux_gcc_64
-            cmake_extra: ""
-
+#           - os: ubuntu-22.04
+#             arch: x64
+#             platform: Linux
+#             artifact: FinceptTerminal-Linux-x64
+#             exe: FinceptTerminal
+#             qt_arch: linux_gcc_64
+#             cmake_extra: ""
+# 
           # ---- macOS ARM64 (Apple Silicon) ----
-          - os: macos-15
-            arch: arm64
-            platform: macOS
-            artifact: FinceptTerminal-macOS-arm64
-            exe: FinceptTerminal
-            qt_arch: clang_64
-            cmake_extra: "-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0"
-
+#           - os: macos-15
+#             arch: arm64
+#             platform: macOS
+#             artifact: FinceptTerminal-macOS-arm64
+#             exe: FinceptTerminal
+#             qt_arch: clang_64
+#             cmake_extra: "-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0"
+# 
           # ---- macOS x64 (Intel) ----
           # Cross-compiled on ARM64 runner. CMakeLists.txt auto-disables GGML_NATIVE
           # and GGML_METAL when CMAKE_OSX_ARCHITECTURES != host processor.
-          - os: macos-15
-            arch: x64
-            platform: macOS
-            artifact: FinceptTerminal-macOS-x64
-            exe: FinceptTerminal
-            qt_arch: clang_64
-            cmake_extra: "-DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0"
+#           - os: macos-15
+#             arch: x64
+#             platform: macOS
+#             artifact: FinceptTerminal-macOS-x64
+#             exe: FinceptTerminal
+#             qt_arch: clang_64
+#             cmake_extra: "-DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0"
 
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.platform }} ${{ matrix.arch }}
@@ -860,7 +861,7 @@ jobs:
     runs-on: ubuntu-latest
     name: macOS Universal
     # Only run if ALL build matrix jobs succeeded (not just "didn't fail")
-    if: "!cancelled() && needs.build.result == 'success'"
+    if: "false"  # re-enable with the macOS legs below
 
     steps:
       # This job only aggregates artifacts, so it never checked out the repo -

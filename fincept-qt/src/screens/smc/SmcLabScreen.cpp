@@ -149,9 +149,11 @@ void SmcLabScreen::build_ui() {
 
     auto* confluence_row = new QHBoxLayout;
     context_label_ = new QLabel(tr("Context: -"), this);
+    intermediate_label_ = new QLabel(tr("H1: -"), this);
     setup_label_ = new QLabel(tr("Setup: -"), this);
     execution_label_ = new QLabel(tr("Execution: -"), this);
     confluence_row->addWidget(context_label_);
+    confluence_row->addWidget(intermediate_label_);
     confluence_row->addWidget(setup_label_);
     confluence_row->addWidget(execution_label_);
     confluence_row->addStretch(1);
@@ -502,6 +504,9 @@ void SmcLabScreen::refresh() {
         const QVariantMap execution = mtf.value("execution").toMap();
         context_label_->setText(tr("Context: %1 (%2)")
                                     .arg(context.value("status").toString(), context.value("bias").toString()));
+        const QVariantMap intermediate = mtf.value("intermediate").toMap();
+        intermediate_label_->setText(tr("H1: %1 (%2)")
+                                       .arg(intermediate.value("status").toString(), intermediate.value("bias").toString()));
         setup_label_->setText(tr("Setup: %1 (%2)")
                                   .arg(setup.value("status").toString(), setup.value("bias").toString()));
         execution_label_->setText(tr("Execution: %1 (%2)")

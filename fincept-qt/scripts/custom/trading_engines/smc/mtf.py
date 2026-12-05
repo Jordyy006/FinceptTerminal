@@ -252,10 +252,14 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
         counter_choch = last.get("kind") == "CHOCH" and last.get("direction") == bias
         if tf == "H4":
             kind, why = "invalidation", "H4 structure itself flipped"
-        elif broke_protected and counter_choch and tf in ("H1", "M15", "M5", "M1"):
-            kind, why = "contradiction", f"{tf} CHoCH {bias} with a close beyond the protected H4 level"
-        elif tf in ("M1", "M5"):
-            kind, why = "correction", f"{tf} counter-move inside the {context_bias} context"
+        elif broke_protected and counter_choch and tf in ("H1", "M15"):
+            # A confirmed intermediate CHoCH beyond the protected level is a
+            # structural contradiction, not just a price incursion.
+            kind, why = "contradiction", f"{tf} CHoCH {bias} confirmed beyond the protected H4 level"
+        elif broke_protected:
+            # LEVEL_BREACH: price went through the level, structure did not
+            # confirm it. Never enough to declare a trend change.
+            kind, why = "level_breach", f"{tf} closed beyond the protected H4 level without confirming structure"
         elif counter_choch:
             kind, why = "correction", f"{tf} CHoCH {bias} without breaking the protected level"
         else:
@@ -264,7 +268,25 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
                             "kind": kind, "reason": why})
 
     contradictions = [d for d in divergences if d["kind"] == "contradiction"]
+    level_breaches = [d for d in divergences if d["kind"] == "level_breach"]
     invalidations = [d for d in divergences if d["kind"] == "invalidation"]
+
+    h4_event = reports.get("H4", {}).get("last_event") or {}
+    h4_status = reports.get("H4", {}).get("status")
+    htf_invalidation = None
+    if h4_status == "REJECT":
+        htf_invalidation = {"timeframe": "H4", "kind": "HTF_INVALIDATION",
+                            "reason": "H4 validator rejected the scenario"}
+    elif h4_event.get("kind") == "CHOCH" and contradictions:
+        htf_invalidation = {"timeframe": "H4", "kind": "HTF_INVALIDATION",
+                            "reason": "H4 CHoCH plus a confirmed intermediate contradiction"}
+
+    level_breach = None
+    if broke_protected:
+        level_breach = {"timeframe": lowest, "price": price, "protected_level": protected,
+                        "direction": context_bias,
+                        "confirmed_structure": bool(contradictions),
+                        "breached_by": [d["timeframe"] for d in level_breaches]}
 
     # ---- Context ----
     context_reasons, context_blockers = [], []
@@ -288,6 +310,22 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
         context_reasons.append("H4 just printed a CHoCH - fresh context, not yet dominant")
         if context_status == "VALID":
             context_status = "CAUTION"
+
+    # ---- Intermediate (H1): validates the context, never an automatic veto ----
+    intermediate_status = "CAUTION"
+    intermediate_reasons = []
+    if "H1" not in available:
+        intermediate_reasons.append("H1 missing")
+    elif reports["H1"].get("stale"):
+        intermediate_reasons.append("H1 data is stale")
+    elif any(d["timeframe"] == "H1" and d["kind"] == "contradiction" for d in divergences):
+        intermediate_status = "REJECT"
+        intermediate_reasons.append("H1 contradicts the H4 structure beyond the protected level")
+    elif biases["H1"] == context_bias and context_bias != "neutral":
+        intermediate_status = "VALID"
+        intermediate_reasons.append(f"H1 confirms H4 ({context_bias})")
+    else:
+        intermediate_reasons.append(f"H1 {biases['H1']} vs H4 {context_bias} - correction, no veto")
 
     # ---- Setup ----
     setup_status = "CAUTION"
@@ -339,11 +377,15 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
     # ---- Overall ----
     blockers = [d["reason"] for d in divergences if d["kind"] in ("contradiction", "invalidation")]
     blockers += context_blockers + setup_blockers + execution_blockers
-    if invalidations or contradictions or "REJECT" in (context_status, setup_status, execution_status):
+    if htf_invalidation:
+        blockers.append(htf_invalidation["reason"])
+    if invalidations or contradictions or htf_invalidation or \
+            "REJECT" in (context_status, intermediate_status, setup_status, execution_status):
         overall = "REJECT"
-    elif missing:
+    elif missing or level_breaches:
+        # A level breach is not a trend change; it is a caution.
         overall = "CAUTION"
-    elif context_status == setup_status == execution_status == "VALID":
+    elif context_status == intermediate_status == setup_status == execution_status == "VALID":
         overall = "VALID"
     else:
         overall = "CAUTION"
@@ -360,6 +402,8 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
         "verdict": overall,
         "context": {"status": context_status, "bias": context_bias,
                     "reasons": context_reasons, "blockers": context_blockers},
+        "intermediate": {"status": intermediate_status, "bias": biases.get("H1", "neutral"),
+                         "reasons": intermediate_reasons, "blockers": []},
         "setup": {"status": setup_status, "bias": biases.get("M15", "neutral"),
                   "reasons": setup_reasons, "blockers": setup_blockers},
         "execution": {"status": execution_status, "bias": biases.get("M1", "neutral"),
@@ -368,6 +412,11 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
         "corrections": [d for d in divergences if d["kind"] == "correction"],
         "contradictions": contradictions,
         "invalidations": invalidations,
+        "structure_events": {
+            "level_breach": level_breach,
+            "structure_contradiction": contradictions,
+            "htf_invalidation": htf_invalidation,
+        },
         "missing": missing,
         "protected_level": protected,
         "broke_protected": broke_protected,
