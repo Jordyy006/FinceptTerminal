@@ -126,7 +126,14 @@ def cmd_autopsy(args) -> dict:
     rows = _read_payload(args.trades)
     if not isinstance(rows, list):
         raise ValueError("--trades must be a JSON array")
-    return autopsy(rows)
+    # Journal entries carry `r_multiple`, while autopsy() reads `r`. Accept both
+    # so the same journal-stats payload can be piped straight into autopsy.
+    normalized = []
+    for row in rows:
+        if isinstance(row, dict) and "r" not in row and "r_multiple" in row:
+            row = {**row, "r": row["r_multiple"]}
+        normalized.append(row)
+    return autopsy(normalized)
 
 
 def cmd_monte_carlo(args) -> dict:
