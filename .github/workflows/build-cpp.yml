@@ -85,6 +85,22 @@ jobs:
         with:
           submodules: recursive
 
+      # Stdlib-only engines: no venv, no Qt, no MT5 needed. They guard the SMC,
+      # replay, journal, scanner and no-look-ahead invariants on every leg.
+      - name: Run custom Python engine tests
+        shell: bash
+        working-directory: fincept-qt/scripts/custom
+        run: |
+          set -euo pipefail
+          PY="$(command -v python3 || command -v python)"
+          "$PY" --version
+          for t in tests/smoke.py trading_engines/smc/test_smc.py tests/test_overlay.py \
+                   tests/test_replay_session.py tests/test_performance.py tests/test_mt5_sync.py \
+                   tests/test_scanner.py tests/test_reliability.py; do
+            echo "===== $t ====="
+            "$PY" "$t"
+          done
+
       # ---- ccache (macOS / Linux) ----
       - name: Set up ccache
         if: runner.os != 'Windows'

@@ -21,7 +21,7 @@ import argparse
 import json
 import sys
 from dataclasses import asdict, is_dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -35,6 +35,12 @@ if str(_SMC_DIR) not in sys.path:
 
 from smc import Candle, analyze  # noqa: E402
 from mtf import analyze_mtf  # noqa: E402
+
+_JOURNAL_DIR = _CUSTOM_ROOT / "trading_engines" / "journal"
+if str(_JOURNAL_DIR) not in sys.path:
+    sys.path.insert(0, str(_JOURNAL_DIR))
+
+from mt5_sync import pair_deals, spec_from_symbol_info, to_journal  # noqa: E402
 
 TIMEFRAMES = {
     "M1": "TIMEFRAME_M1", "M5": "TIMEFRAME_M5", "M15": "TIMEFRAME_M15",
@@ -157,6 +163,31 @@ def account_info() -> dict:
         mt5.shutdown()
 
 
+def history(days: int = 30, symbol: str | None = None) -> dict:
+    """Closed MT5 positions as journal entries. Read-only."""
+    mt5 = _mt5()
+    if not mt5.initialize():
+        raise RuntimeError(f"initialize failed: {mt5.last_error()}")
+    try:
+        to = datetime.now(timezone.utc)
+        frm = to - timedelta(days=max(1, int(days)))
+        deals = mt5.history_deals_get(frm, to) or []
+        orders = mt5.history_orders_get(frm, to) or []
+        if symbol:
+            deals = [d for d in deals if getattr(d, "symbol", "") == symbol]
+        specs = {}
+        for name in sorted({getattr(d, "symbol", "") for d in deals if getattr(d, "symbol", "")}):
+            info = mt5.symbol_info(name)
+            if info is not None:
+                specs[name] = spec_from_symbol_info(info)
+        trades = pair_deals(deals)
+        entries = to_journal(trades, orders, specs)
+        return {"days": days, "symbol": symbol, "trades": len(trades),
+                "count": len(entries), "entries": entries}
+    finally:
+        mt5.shutdown()
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--symbol", default="EURUSD")
@@ -166,10 +197,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--mtf", nargs="?", const="H1,M15,M5", default=None,
                    help="comma-separated timeframes (default H1,M15,M5)")
     p.add_argument("--account", action="store_true")
+    p.add_argument("--history", nargs="?", const=30, type=int, default=None,
+                   help="closed MT5 positions as journal entries, N days (default 30)")
+    p.add_argument("--history-symbol", default=None)
     a = p.parse_args(argv)
 
     try:
-        if a.account:
+        if a.history is not None:
+            result = history(a.history, a.history_symbol)
+        elif a.account:
             result = account_info()
         elif a.mtf:
             tfs = [t.strip().upper() for t in a.mtf.split(",") if t.strip()]

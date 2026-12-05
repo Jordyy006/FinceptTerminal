@@ -45,8 +45,14 @@ for _sub in (
 from advanced import monte_carlo, walk_forward  # noqa: E402
 from autopsy import autopsy  # noqa: E402
 from journal import JournalEntry, r_multiple, stats  # noqa: E402
+from mt5_sync import pair_deals, to_journal  # noqa: E402
 from orchestrator import run_team  # noqa: E402
+from overlay import build_overlay  # noqa: E402
+from performance import performance  # noqa: E402
+from replay import candle_from_dict, session_from_payload  # noqa: E402
 from risk import RiskLimits, check_limits, size_position  # noqa: E402
+from scanner import ScanFilters, scan  # noqa: E402
+from store import JournalStore  # noqa: E402
 
 COMMANDS = {
     "risk-size": "volume for a trade from equity, entry, stop (RiskLimits overrides optional)",
@@ -57,6 +63,13 @@ COMMANDS = {
     "monte-carlo": "bootstrap the return distribution of a trade list",
     "walk-forward": "rolling folds over an equity curve",
     "orchestrate": "multi-agent committee over a context dict; can veto",
+    "overlay": "chart-ready SMC primitives (structure, OB, FVG, liquidity, PD, displacement)",
+    "replay": "one replay snapshot at --cursor: visible candles, optional SMC, simulated trades",
+    "performance": "expectancy, profit factor, drawdown, win rate and R-multiple by instrument/session/timeframe/setup",
+    "journal-import": "persist journal entries (e.g. MT5 history) in the local SQLite journal",
+    "journal-query": "read back the durable journal, filtered",
+    "journal-performance": "performance of everything stored in the durable journal",
+    "scan": "multi-market SMC scan over {symbol: {timeframe: candles}} with filters",
 }
 
 
@@ -158,6 +171,88 @@ def cmd_orchestrate(args) -> dict:
     return run_team(ctx)
 
 
+def cmd_overlay(args) -> dict:
+    rows = _read_payload(args.candles)
+    if not isinstance(rows, list):
+        raise ValueError("--candles must be a JSON array")
+    candles = [candle_from_dict(r) for r in rows]
+    analysis = _read_payload(args.analysis) if args.analysis else None
+    layers = [x.strip() for x in args.layers.split(",") if x.strip()] if args.layers else None
+    return build_overlay(candles, analysis, layers)
+
+
+def cmd_replay(args) -> dict:
+    payload = _read_payload(args.payload) if args.payload else {}
+    if args.candles:
+        payload["candles"] = _read_payload(args.candles)
+    if args.cursor is not None:
+        payload["cursor"] = args.cursor
+    if args.actions:
+        payload["actions"] = _read_payload(args.actions)
+    if args.balance is not None:
+        payload["balance"] = args.balance
+    if args.risk_pct is not None:
+        payload["risk_pct"] = args.risk_pct
+    if args.speed is not None:
+        payload["speed"] = args.speed
+    session = session_from_payload(payload)
+    if args.playing:
+        session.play()
+    if args.open:
+        if args.stop is None:
+            raise ValueError("--open requires --stop")
+        session.open_trade(args.open, stop=args.stop, entry=args.entry, target=args.target)
+    if args.close is not None:
+        session.close_trade(args.close, reason="cli")
+    return session.snapshot(with_analysis=args.analyze)
+
+
+def cmd_performance(args) -> dict:
+    rows = _read_payload(args.trades)
+    if not isinstance(rows, list):
+        raise ValueError("--trades must be a JSON array")
+    return performance(rows, start_equity=args.start_equity, risk_pct=args.risk_pct)
+
+
+def cmd_journal_import(args) -> dict:
+    rows = _read_payload(args.trades)
+    if not isinstance(rows, list):
+        raise ValueError("--trades must be a JSON array")
+    with JournalStore(args.db) as store:
+        imported = store.import_entries(rows, source=args.source)
+        return {"imported": imported, "db": str(store.path), "count": store.count()}
+
+
+def cmd_journal_query(args) -> dict:
+    with JournalStore(args.db) as store:
+        rows = store.query(symbol=args.symbol, session=args.session, setup=args.setup,
+                           timeframe=args.timeframe, limit=args.limit)
+        return {"count": len(rows), "db": str(store.path), "entries": rows}
+
+
+def cmd_journal_performance(args) -> dict:
+    with JournalStore(args.db) as store:
+        result = store.performance(start_equity=args.start_equity, risk_pct=args.risk_pct)
+        result["db"] = str(store.path)
+        result["stored"] = store.count()
+        return result
+
+
+def cmd_scan(args) -> dict:
+    payload = _read_payload(args.data)
+    if not isinstance(payload, dict):
+        raise ValueError("--data must be {symbol: {timeframe: [candles]}}")
+    data = {
+        symbol: {
+            tf: [candle_from_dict(r) for r in rows]
+            for tf, rows in (frames or {}).items()
+        }
+        for symbol, frames in payload.items()
+    }
+    filters = ScanFilters.from_dict(_read_payload(args.filters) if args.filters else None)
+    return scan(data, filters)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="analyst",
@@ -214,6 +309,61 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("orchestrate", help=COMMANDS["orchestrate"])
     p.add_argument("--context", required=True, help="JSON object with smc/stats/macro/risk (- for stdin)")
     p.set_defaults(func=cmd_orchestrate)
+
+    p = sub.add_parser("overlay", help=COMMANDS["overlay"])
+    p.add_argument("--candles", required=True, help="JSON array of candles (- for stdin)")
+    p.add_argument("--analysis", default=None, help="JSON SMC snapshot (computed when omitted)")
+    p.add_argument("--layers", default=None, help="comma-separated layer ids")
+    p.set_defaults(func=cmd_overlay)
+
+    p = sub.add_parser("replay", help=COMMANDS["replay"])
+    p.add_argument("--payload", default=None, help="full session JSON (candles/cursor/actions/...)")
+    p.add_argument("--candles", default=None, help="JSON array of candles")
+    p.add_argument("--cursor", type=int, default=None)
+    p.add_argument("--actions", default=None, help="JSON array of recorded actions")
+    p.add_argument("--balance", type=float, default=None)
+    p.add_argument("--risk-pct", type=float, default=None)
+    p.add_argument("--speed", type=float, default=None)
+    p.add_argument("--playing", action="store_true")
+    p.add_argument("--open", choices=("buy", "sell"), default=None)
+    p.add_argument("--entry", type=float, default=None)
+    p.add_argument("--stop", type=float, default=None)
+    p.add_argument("--target", type=float, default=None)
+    p.add_argument("--close", type=float, default=None, help="exit price of the open position")
+    p.add_argument("--analyze", action="store_true", help="include SMC on the visible candles only")
+    p.set_defaults(func=cmd_replay)
+
+    p = sub.add_parser("performance", help=COMMANDS["performance"])
+    p.add_argument("--trades", required=True, help="JSON array of journal entries (- for stdin)")
+    p.add_argument("--start-equity", type=float, default=None)
+    p.add_argument("--risk-pct", type=float, default=1.0)
+    p.set_defaults(func=cmd_performance)
+
+    p = sub.add_parser("journal-import", help=COMMANDS["journal-import"])
+    p.add_argument("--trades", required=True, help="JSON array of journal entries (- for stdin)")
+    p.add_argument("--db", default=None)
+    p.add_argument("--source", default="manual")
+    p.set_defaults(func=cmd_journal_import)
+
+    p = sub.add_parser("journal-query", help=COMMANDS["journal-query"])
+    p.add_argument("--db", default=None)
+    p.add_argument("--symbol", default=None)
+    p.add_argument("--session", default=None)
+    p.add_argument("--setup", default=None)
+    p.add_argument("--timeframe", default=None)
+    p.add_argument("--limit", type=int, default=0)
+    p.set_defaults(func=cmd_journal_query)
+
+    p = sub.add_parser("journal-performance", help=COMMANDS["journal-performance"])
+    p.add_argument("--db", default=None)
+    p.add_argument("--start-equity", type=float, default=None)
+    p.add_argument("--risk-pct", type=float, default=1.0)
+    p.set_defaults(func=cmd_journal_performance)
+
+    p = sub.add_parser("scan", help=COMMANDS["scan"])
+    p.add_argument("--data", required=True, help="{symbol: {timeframe: [candles]}} (- for stdin)")
+    p.add_argument("--filters", default=None, help="JSON ScanFilters object")
+    p.set_defaults(func=cmd_scan)
 
     return parser
 
