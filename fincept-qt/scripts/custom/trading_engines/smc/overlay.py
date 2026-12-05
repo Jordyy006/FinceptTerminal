@@ -231,3 +231,29 @@ def build_overlay(
         "last_index": last_index,
         "session": analysis.get("session", "other"),
     }
+
+
+def provisional_overlay(closed_candles: Sequence[Candle], forming_candle: Candle | None,
+                        confirm_lag: int = 2) -> list[dict]:
+    """Detections that only exist because of the forming candle.
+
+    The engine runs on closed + forming, then keeps items whose
+    `confirmed_index` is the forming bar's index. They are explicitly flagged
+    `provisional` and must never reach the validator as confirmed evidence.
+    Premium/discount is excluded: it is always a right-edge measurement.
+    """
+    if not closed_candles or forming_candle is None:
+        return []
+    extended = list(closed_candles) + [forming_candle]
+    boundary = len(closed_candles)
+    out: list[dict] = []
+    for layer in build_overlay(extended, confirm_lag=confirm_lag)["layers"]:
+        if layer["id"] == "premium_discount":
+            continue
+        for item in layer["items"]:
+            if int(item.get("confirmed_index", 0)) >= boundary:
+                flagged = dict(item)
+                flagged["provisional"] = True
+                flagged["layer"] = layer["id"]
+                out.append(flagged)
+    return out

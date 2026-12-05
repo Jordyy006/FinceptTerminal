@@ -43,6 +43,18 @@ QString num(double v) {
     return QString::number(v, 'f', 5);
 }
 
+QString age_text(int seconds) {
+    if (seconds < 0)
+        return QStringLiteral("-");
+    if (seconds < 60)
+        return QStringLiteral("%1s").arg(seconds);
+    if (seconds < 3600)
+        return QStringLiteral("%1m").arg(seconds / 60);
+    if (seconds < 86400)
+        return QStringLiteral("%1h").arg(seconds / 3600);
+    return QStringLiteral("%1d").arg(seconds / 86400);
+}
+
 ui::ChartColorRole direction_role(bool bullish) {
     return bullish ? ui::ChartColorRole::Positive : ui::ChartColorRole::Negative;
 }
@@ -77,8 +89,21 @@ SmcLabScreen::SmcLabScreen(QWidget* parent) : QWidget(parent) {
     build_ui();
     subscribe_topics();
 
-    connect(symbol_box_, &QComboBox::currentTextChanged, this, &SmcLabScreen::request_data);
-    connect(timeframe_box_, &QComboBox::currentTextChanged, this, &SmcLabScreen::request_data);
+    const auto reset_replay = [this] {
+        replay_actions_ = QJsonArray();
+        replay_trade_rows_ = QJsonArray();
+        replay_cursor_ = 0;
+        if (replay_trades_)
+            replay_trades_->setRowCount(0);
+        if (replay_slider_) {
+            const QSignalBlocker blocker(replay_slider_);
+            replay_slider_->setValue(0);
+        }
+    };
+    connect(symbol_box_, &QComboBox::currentTextChanged, this,
+            [this, reset_replay](const QString&) { reset_replay(); request_data(); });
+    connect(timeframe_box_, &QComboBox::currentTextChanged, this,
+            [this, reset_replay](const QString&) { reset_replay(); request_data(); });
 
     timer_ = new QTimer(this);
     timer_->setInterval(2000);
@@ -122,6 +147,16 @@ void SmcLabScreen::build_ui() {
     bar->addWidget(status_label_);
     root->addLayout(bar);
 
+    auto* confluence_row = new QHBoxLayout;
+    context_label_ = new QLabel(tr("Context: -"), this);
+    setup_label_ = new QLabel(tr("Setup: -"), this);
+    execution_label_ = new QLabel(tr("Execution: -"), this);
+    confluence_row->addWidget(context_label_);
+    confluence_row->addWidget(setup_label_);
+    confluence_row->addWidget(execution_label_);
+    confluence_row->addStretch(1);
+    root->addLayout(confluence_row);
+
     tabs_ = new QTabWidget(this);
     tabs_->addTab(build_chart_tab(), tr("Chart"));
     tabs_->addTab(build_replay_tab(), tr("Replay"));
@@ -160,6 +195,15 @@ QWidget* SmcLabScreen::build_chart_tab() {
     cb_pd_ = add_toggle(tr("Premium/Discount"), false);
     cb_displacement_ = add_toggle(tr("Displacement"), true);
     toggles->addStretch(1);
+
+    cb_forming_ = new QCheckBox(tr("Forming candle"), this);
+    cb_forming_->setChecked(true);
+    connect(cb_forming_, &QCheckBox::toggled, this, &SmcLabScreen::refresh);
+    toggles->addWidget(cb_forming_);
+    cb_provisional_ = new QCheckBox(tr("Provisional"), this);
+    cb_provisional_->setChecked(true);
+    connect(cb_provisional_, &QCheckBox::toggled, this, &SmcLabScreen::rebuild_overlay);
+    toggles->addWidget(cb_provisional_);
     layout->addLayout(toggles);
 
     chart_ = new ui::CandleChart(page);
@@ -175,6 +219,12 @@ QWidget* SmcLabScreen::build_chart_tab() {
     tables->addWidget(structure_table_, 1);
     tables->addWidget(zones_table_, 1);
     layout->addLayout(tables, 1);
+
+    mtf_table_ = new QTableWidget(page);
+    prepare_table(mtf_table_, {tr("TF"), tr("Role"), tr("Bias"), tr("Last event"), tr("Price"),
+                               tr("Zones"), tr("Validity"), tr("Last close (UTC)"), tr("Age")});
+    mtf_table_->setMaximumHeight(190);
+    layout->addWidget(mtf_table_);
     return page;
 }
 
@@ -240,7 +290,7 @@ QWidget* SmcLabScreen::build_replay_tab() {
         }
     });
     connect(replay_timer_, &QTimer::timeout, this, [this] {
-        if (replay_cursor_ >= bars_.size() - 1) {
+        if (replay_cursor_ >= closed_bars_.size() - 1) {
             replay_timer_->stop();
             replay_play_->setText(tr("Play"));
             return;
@@ -271,14 +321,14 @@ QWidget* SmcLabScreen::build_performance_tab() {
 
     auto* controls = new QHBoxLayout;
     auto* refresh = new QPushButton(tr("Refresh"), page);
-    auto* import = new QPushButton(tr("Import MT5 history (90 d)"), page);
+    auto* import_button = new QPushButton(tr("Import MT5 history (90 d)"), page);
     controls->addWidget(refresh);
-    controls->addWidget(import);
+    controls->addWidget(import_button);
     controls->addStretch(1);
     layout->addLayout(controls);
 
     connect(refresh, &QPushButton::clicked, this, &SmcLabScreen::load_performance);
-    connect(import, &QPushButton::clicked, this, &SmcLabScreen::import_mt5_history);
+    connect(import_button, &QPushButton::clicked, this, &SmcLabScreen::import_mt5_history);
 
     perf_summary_ = new QLabel(tr("No data loaded."), page);
     perf_summary_->setWordWrap(true);
@@ -387,8 +437,10 @@ void SmcLabScreen::refresh() {
                   [](const auto& a, const auto& b) { return a.first < b.first; });
         candles_.clear();
         bars_.clear();
+        closed_candles_.clear();
+        closed_bars_.clear();
+        const bool show_forming = !cb_forming_ || cb_forming_->isChecked();
         for (const auto& pair : ordered) {
-            candles_.append(pair.second);
             ui::CandleChart::Bar bar;
             bar.time_ms = static_cast<double>(pair.first);
             bar.open = pair.second.value("open").toDouble();
@@ -396,7 +448,18 @@ void SmcLabScreen::refresh() {
             bar.low = pair.second.value("low").toDouble();
             bar.close = pair.second.value("close").toDouble();
             bar.volume = pair.second.value("volume").toDouble();
-            bars_.append(bar);
+            const bool closed = pair.second.contains("is_closed")
+                                    ? pair.second.value("is_closed").toBool()
+                                    : true;
+            if (closed) {
+                closed_candles_.append(pair.second);
+                closed_bars_.append(bar);
+            }
+            // The forming candle is display-only; it never reaches SMC.
+            if (closed || show_forming) {
+                candles_.append(pair.second);
+                bars_.append(bar);
+            }
         }
         if (!replay_mode_) {
             const bool changed = chart_->bar_count() != bars_.size() ||
@@ -405,8 +468,10 @@ void SmcLabScreen::refresh() {
             if (changed)
                 apply_chart_data();
         }
-        if (replay_slider_->maximum() < bars_.size() - 1)
-            replay_slider_->setRange(0, qMax(0, int(bars_.size()) - 1));
+        if (replay_slider_->maximum() < closed_bars_.size() - 1)
+            replay_slider_->setRange(0, qMax(0, int(closed_bars_.size()) - 1));
+        if (replay_cursor_ >= closed_bars_.size())
+            replay_cursor_ = qMax(0, int(closed_bars_.size()) - 1);
     }
 
     const QVariantMap analysis =
@@ -428,10 +493,57 @@ void SmcLabScreen::refresh() {
         bias_label_->setText(tr("Bias: %1 (%2% aligned)")
                                  .arg(mtf.value("bias").toString())
                                  .arg(qRound(mtf.value("alignment").toDouble() * 100.0)));
-        verdict_label_->setText(tr("MTF: %1 / confirm %2 | %3")
+        verdict_label_->setText(tr("Overall: %1 | confirm %2 | %3")
                                     .arg(mtf.value("verdict").toString(),
                                          mtf.value("confirm_timeframe").toString(),
                                          timeframes.join(QStringLiteral(", "))));
+        const QVariantMap context = mtf.value("context").toMap();
+        const QVariantMap setup = mtf.value("setup").toMap();
+        const QVariantMap execution = mtf.value("execution").toMap();
+        context_label_->setText(tr("Context: %1 (%2)")
+                                    .arg(context.value("status").toString(), context.value("bias").toString()));
+        setup_label_->setText(tr("Setup: %1 (%2)")
+                                  .arg(setup.value("status").toString(), setup.value("bias").toString()));
+        execution_label_->setText(tr("Execution: %1 (%2)")
+                                      .arg(execution.value("status").toString(), execution.value("bias").toString()));
+
+        const QStringList order{"H4", "H1", "M15", "M5", "M1"};
+        const QVariantMap per_tf = mtf.value("timeframes").toMap();
+        mtf_table_->setRowCount(0);
+        for (const QString& tf : order) {
+            if (!per_tf.contains(tf))
+                continue;
+            const QVariantMap row = per_tf.value(tf).toMap();
+            const int i = mtf_table_->rowCount();
+            mtf_table_->insertRow(i);
+            const QVariantMap last = row.value("last_event").toMap();
+            const QString event = last.isEmpty()
+                                      ? QStringLiteral("-")
+                                      : QStringLiteral("%1 %2 @ %3")
+                                            .arg(last.value("kind").toString(),
+                                                 last.value("direction").toString(),
+                                                 num(last.value("level").toDouble()));
+            const QVariantMap zones = row.value("zones").toMap();
+            QString validity = row.contains("error") ? row.value("error").toString()
+                                                    : row.value("status").toString();
+            if (row.value("stale").toBool())
+                validity += tr(" (stale)");
+            const int age = [&row] {
+                const QVariant value = row.value("age_seconds");
+                return value.isNull() ? -1 : value.toInt();
+            }();
+            set_cell(mtf_table_, i, 0, tf);
+            set_cell(mtf_table_, i, 1, row.value("role").toString());
+            set_cell(mtf_table_, i, 2, row.value("bias").toString());
+            set_cell(mtf_table_, i, 3, event);
+            set_cell(mtf_table_, i, 4, num(row.value("price").toDouble()));
+            set_cell(mtf_table_, i, 5, tr("OB %1 / FVG %2")
+                                           .arg(zones.value("order_blocks").toInt())
+                                           .arg(zones.value("fvgs").toInt()));
+            set_cell(mtf_table_, i, 6, validity);
+            set_cell(mtf_table_, i, 7, row.value("last_close_time").toString());
+            set_cell(mtf_table_, i, 8, age < 0 ? QStringLiteral("-") : age_text(age));
+        }
     }
 }
 
@@ -465,6 +577,49 @@ void SmcLabScreen::rebuild_overlay() {
     if (analysis.isEmpty() || bars_.isEmpty())
         return;
     paint_overlay(chart_, analysis, bars_);
+    if (cb_provisional_ && cb_provisional_->isChecked()) {
+        const QVariantList provisional =
+            datahub::DataHub::instance()
+                .peek_raw(QStringLiteral("smc:provisional:%1:%2")
+                              .arg(symbol_box_->currentText(), timeframe_box_->currentText()))
+                .toList();
+        paint_overlay_items(chart_, provisional, bars_, true);
+    }
+}
+
+void SmcLabScreen::paint_overlay_items(ui::CandleChart* chart, const QVariantList& items,
+                                       const QVector<ui::CandleChart::Bar>& bars,
+                                       bool provisional) {
+    if (!chart || bars.isEmpty())
+        return;
+    const double last_time = bars.last().time_ms;
+    for (const QVariant& value : items) {
+        const QVariantMap item = value.toMap();
+        const QString kind = item.value("kind").toString();
+        const QString label = (provisional ? tr("PROV ") : QString()) + kind;
+        const QString type = item.value("type").toString();
+        if (type == QStringLiteral("zone") || type == QStringLiteral("range")) {
+            const QVariant start_value = item.value("start_index");
+            const int start = (start_value.isValid() && !start_value.isNull())
+                                  ? start_value.toInt()
+                                  : item.value("from_index").toInt();
+            chart->add_band(bars.value(qBound(0, start, int(bars.size()) - 1)).time_ms, last_time,
+                            provisional ? ui::ChartColorRole::Warning : ui::ChartColorRole::Info, label);
+        } else if (type == QStringLiteral("level")) {
+            chart->add_hline(item.value("price").toDouble(), label,
+                             provisional ? ui::ChartColorRole::Warning : ui::ChartColorRole::Info,
+                             false);
+        } else if (type == QStringLiteral("marker")) {
+            const int index = item.value("index").toInt();
+            if (index >= 0 && index < bars.size())
+                chart->add_trade_marker(
+                    bars[index].time_ms, item.value("price").toDouble(),
+                    item.value("direction").toString() == QStringLiteral("bullish")
+                        ? ui::CandleChart::TradeSide::Buy
+                        : ui::CandleChart::TradeSide::Sell,
+                    provisional ? QStringLiteral("P") : QStringLiteral("D"), label);
+        }
+    }
 }
 
 void SmcLabScreen::paint_overlay(ui::CandleChart* chart, const QVariantMap& analysis,
@@ -578,9 +733,9 @@ void SmcLabScreen::fill_zones(const QVariantMap& analysis) {
 // ---------------------------------------------------------------------------
 
 void SmcLabScreen::set_replay_cursor(int cursor) {
-    if (bars_.isEmpty())
+    if (closed_bars_.isEmpty())
         return;
-    replay_cursor_ = qBound(0, cursor, int(bars_.size()) - 1);
+    replay_cursor_ = qBound(0, cursor, int(closed_bars_.size()) - 1);
     {
         const QSignalBlocker blocker(replay_slider_);
         replay_slider_->setValue(replay_cursor_);
@@ -589,37 +744,38 @@ void SmcLabScreen::set_replay_cursor(int cursor) {
 }
 
 void SmcLabScreen::update_replay_chart() {
-    if (!replay_chart_ || bars_.isEmpty())
+    if (!replay_chart_ || closed_bars_.isEmpty())
         return;
-    replay_chart_->set_bars(bars_.mid(0, replay_cursor_ + 1));
+    replay_cursor_ = qBound(0, replay_cursor_, int(closed_bars_.size()) - 1);
+    replay_chart_->set_bars(closed_bars_.mid(0, replay_cursor_ + 1));
     replay_chart_->set_state(ui::CandleChart::State::Ready);
     replay_chart_->clear_annotations();
     replay_chart_->clear_bands();
     draw_replay_trades();
     replay_state_->setText(tr("Bar %1 / %2  |  close %3")
                                .arg(replay_cursor_ + 1)
-                               .arg(int(bars_.size()))
-                               .arg(num(bars_.at(replay_cursor_).close)));
+                               .arg(int(closed_bars_.size()))
+                               .arg(num(closed_bars_.at(replay_cursor_).close)));
 }
 
 void SmcLabScreen::draw_replay_trades() {
-    if (!replay_chart_ || bars_.isEmpty())
+    if (!replay_chart_ || closed_bars_.isEmpty())
         return;
     for (const QJsonValue& value : replay_trade_rows_) {
         const QJsonObject trade = value.toObject();
         const int opened = trade.value("opened_at").toInt(-1);
-        if (opened >= 0 && opened < bars_.size()) {
+        if (opened >= 0 && opened < closed_bars_.size()) {
             const bool buy = trade.value("side").toString() == QStringLiteral("buy");
             replay_chart_->add_trade_marker(
-                bars_.at(opened).time_ms, trade.value("entry").toDouble(),
+                closed_bars_.at(opened).time_ms, trade.value("entry").toDouble(),
                 buy ? ui::CandleChart::TradeSide::Buy : ui::CandleChart::TradeSide::Sell,
                 buy ? QStringLiteral("B") : QStringLiteral("S"), tr("simulated entry"));
         }
         const int closed = trade.value("closed_at").toInt(-1);
-        if (closed >= 0 && closed < bars_.size()) {
+        if (closed >= 0 && closed < closed_bars_.size()) {
             const bool buy = trade.value("side").toString() == QStringLiteral("buy");
             replay_chart_->add_trade_marker(
-                bars_.at(closed).time_ms, trade.value("exit").toDouble(),
+                closed_bars_.at(closed).time_ms, trade.value("exit").toDouble(),
                 buy ? ui::CandleChart::TradeSide::Sell : ui::CandleChart::TradeSide::Buy,
                 QStringLiteral("X"), tr("simulated exit"));
         }
@@ -659,7 +815,7 @@ void SmcLabScreen::render_replay(const QJsonObject& snapshot) {
 }
 
 void SmcLabScreen::replay_trade(const QString& side) {
-    if (bars_.isEmpty()) {
+    if (closed_bars_.isEmpty()) {
         set_status(tr("No candles to replay."));
         return;
     }
@@ -677,7 +833,7 @@ void SmcLabScreen::replay_trade(const QString& side) {
 
     QJsonObject payload;
     QJsonArray candle_array;
-    for (const QVariantMap& row : candles_)
+    for (const QVariantMap& row : closed_candles_)
         candle_array.append(QJsonObject::fromVariantMap(row));
     payload["candles"] = candle_array;
     payload["cursor"] = replay_cursor_;
@@ -693,21 +849,21 @@ void SmcLabScreen::replay_trade(const QString& side) {
 }
 
 void SmcLabScreen::close_replay_trade() {
-    if (bars_.isEmpty()) {
+    if (closed_bars_.isEmpty()) {
         set_status(tr("No candles to replay."));
         return;
     }
     QJsonObject action;
     action["at"] = replay_cursor_;
     action["kind"] = QStringLiteral("close");
-    action["exit"] = bars_.at(replay_cursor_).close;
+    action["exit"] = closed_bars_.at(replay_cursor_).close;
     action["reason"] = QStringLiteral("manual");
     QJsonArray actions = replay_actions_;
     actions.append(action);
 
     QJsonObject payload;
     QJsonArray candle_array;
-    for (const QVariantMap& row : candles_)
+    for (const QVariantMap& row : closed_candles_)
         candle_array.append(QJsonObject::fromVariantMap(row));
     payload["candles"] = candle_array;
     payload["cursor"] = replay_cursor_;
@@ -723,19 +879,19 @@ void SmcLabScreen::close_replay_trade() {
 }
 
 void SmcLabScreen::analyze_replay_cursor() {
-    if (bars_.isEmpty())
+    if (closed_bars_.isEmpty())
         return;
     QJsonObject payload;
     QJsonArray candle_array;
-    for (int i = 0; i <= replay_cursor_ && i < candles_.size(); ++i)
-        candle_array.append(QJsonObject::fromVariantMap(candles_.at(i)));
+    for (int i = 0; i <= replay_cursor_ && i < closed_candles_.size(); ++i)
+        candle_array.append(QJsonObject::fromVariantMap(closed_candles_.at(i)));
     payload["candles"] = candle_array;
     payload["cursor"] = replay_cursor_;
     payload["actions"] = replay_actions_;
 
     call_python(kAnalyst, {"replay", "--payload", "-", "--analyze"}, compact(payload),
                 [this](const QJsonObject& snapshot) {
-                    const QVector<ui::CandleChart::Bar> visible = bars_.mid(0, replay_cursor_ + 1);
+                    const QVector<ui::CandleChart::Bar> visible = closed_bars_.mid(0, replay_cursor_ + 1);
                     replay_chart_->clear_annotations();
                     replay_chart_->clear_bands();
                     paint_overlay(replay_chart_,

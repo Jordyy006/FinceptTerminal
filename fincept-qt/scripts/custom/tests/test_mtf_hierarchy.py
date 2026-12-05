@@ -1,0 +1,243 @@
+"""Multi-timeframe hierarchy, as_of synchronization, DST and closed bars."""
+
+import sys
+from datetime import datetime, timezone
+
+from _harness import mk, run
+
+import mtf
+from mtf import (HIERARCHY, align_timeframes, analyze_mtf, candle_close_time,
+                 confluence, timeframe_rank)
+from smc import SwingPoint, parse_timestamp, session_of
+from validator import CAUTION, VALID, validate_roles
+
+# ---------------------------------------------------------------------------
+# Time base: UTC parsing, DST, closed bars
+# ---------------------------------------------------------------------------
+
+
+def test_mt5_timestamps_are_utc():
+    dt = parse_timestamp("2026-01-15T09:30:00Z")
+    assert dt.tzinfo is not None
+    assert dt.utcoffset().total_seconds() == 0
+    assert (dt.hour, dt.minute) == (9, 30)
+
+
+def test_london_dst_changes_the_session():
+    # 07:30 UTC: winter London opens at 08:00 GMT (still Tokyo), summer at 08:00 BST = 07:00 UTC.
+    assert session_of("2026-01-15T07:30:00Z") == "asia"
+    assert session_of("2026-07-15T07:30:00Z") == "london"
+
+
+def test_newyork_dst_changes_the_session():
+    # 21:30 UTC: winter New York is 16:30 ET (open), summer 17:30 EDT (closed).
+    assert session_of("2026-01-15T21:30:00Z") == "newyork"
+    assert session_of("2026-07-15T21:30:00Z") == "other"
+
+
+def test_instrument_profiles():
+    assert session_of("2026-01-15T03:00:00Z", "synthetic") == "continuous"
+    assert session_of("2026-01-15T03:00:00Z", "crypto") == "continuous"
+    assert session_of("2026-01-15T03:00:00Z", "fx") == "asia"
+    assert session_of("2026-01-15T03:00:00Z", "index") == "other"
+
+
+def test_unclosed_bar_is_dropped():
+    candles = mk([100, 101, 102])  # M1, opens at 09:00, 09:01, 09:02
+    cut = "2026-01-01T09:02:30Z"   # the third bar closes at 09:03
+    aligned = align_timeframes({"M1": candles}, as_of=cut)
+    assert aligned["meta"]["M1"]["count"] == 2
+    assert aligned["meta"]["M1"]["dropped_unclosed"] == 1
+    assert aligned["meta"]["M1"]["last_closed"] == candles[1].timestamp
+
+
+def test_natural_timestamp_skew_is_not_an_error():
+    frames = {"H1": mk([100 + i for i in range(10)], timeframe="H1"),
+              "M15": mk([100 + i for i in range(10)], timeframe="M15"),
+              "M5": mk([100 + i for i in range(10)], timeframe="M5"),
+              "M1": mk([100 + i for i in range(10)], timeframe="M1")}
+    aligned = align_timeframes(frames, as_of="2026-01-01T09:20:30Z")
+    closed = [aligned["meta"][tf]["last_close_time"] for tf in frames if aligned["meta"][tf]["count"]]
+    assert len(set(closed)) == len(closed), closed  # each timeframe has its own last close
+    for tf in frames:
+        age = aligned["meta"][tf]["age_seconds"]
+        assert age is None or age >= 0
+
+
+def test_stale_data_is_flagged():
+    frames = {"H1": mk([100 + i for i in range(5)], timeframe="H1")}
+    aligned = align_timeframes(frames, as_of="2026-02-01T00:00:00Z")
+    assert aligned["meta"]["H1"]["stale"] is True
+
+
+def test_multi_tf_has_no_lookahead():
+    frames = {"H1": mk([100 + i * 0.5 for i in range(30)], timeframe="H1"),
+              "M15": mk([100 + i * 0.5 for i in range(30)], timeframe="M15"),
+              "M5": mk([100 + i * 0.5 for i in range(30)], timeframe="M5"),
+              "M1": mk([100 + i * 0.5 for i in range(30)], timeframe="M1")}
+    as_of = "2026-01-01T09:17:30Z"
+    cut = parse_timestamp(as_of)
+    truncated = {tf: [c for c in rows if candle_close_time(c, tf) <= cut]
+                 for tf, rows in frames.items()}
+    full_result = confluence(frames, as_of=as_of)
+    cut_result = confluence(truncated, as_of=as_of)
+
+    def strip_dropped(reports):
+        return {tf: {k: v for k, v in report.items() if k != "dropped_unclosed"}
+                for tf, report in reports.items()}
+
+    assert strip_dropped(full_result["timeframes"]) == strip_dropped(cut_result["timeframes"])
+
+
+# ---------------------------------------------------------------------------
+# Hierarchical verdicts (per-timeframe reports stubbed to isolate the rules)
+# ---------------------------------------------------------------------------
+
+
+def _report(tf, bias, kind="BOS", stale=False, status="VALID", price=1.1000, count=100):
+    return {
+        "timeframe": tf, "role": mtf.ROLES.get(tf, ""), "bias": bias,
+        "last_event": {"kind": kind, "direction": bias, "index": 50, "level": 1.09},
+        "count": count, "stale": stale, "status": status, "price": price,
+        "events": {"displacement": 1, "swept_high": False, "swept_low": False},
+        "session": "london", "age_seconds": 120,
+        "last_closed": "2026-01-01T09:00:00Z",
+    }
+
+
+def _run_confluence(reports, swings=None):
+    fake = {"as_of": "2026-01-01T10:00:00Z", "timeframes": reports,
+            "snaps": {"H4": {"swings": swings or []}}, "meta": {}}
+    original = mtf.per_timeframe_report
+    mtf.per_timeframe_report = lambda *args, **kwargs: fake
+    try:
+        return mtf.confluence({"H4": [], "H1": [], "M15": [], "M5": [], "M1": []})
+    finally:
+        mtf.per_timeframe_report = original
+
+
+def _base(bear=True):
+    bias = "bearish" if bear else "bullish"
+    return {tf: _report(tf, bias) for tf in HIERARCHY}
+
+
+def test_h4_bearish_and_m1_bullish_is_caution_not_reject():
+    reports = _base()
+    reports["M1"] = _report("M1", "bullish")  # simple correction, no CHoCH
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["verdict"] == "CAUTION", result["verdict"]
+    assert [d["timeframe"] for d in result["corrections"]] == ["M1"]
+    assert result["contradictions"] == []
+
+
+def test_m1_choch_without_breaking_protected_level_is_still_correction():
+    reports = _base()
+    reports["M1"] = _report("M1", "bullish", kind="CHOCH")
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["verdict"] == "CAUTION"
+    assert all(d["kind"] == "correction" for d in result["divergences"])
+
+
+def test_structural_break_with_counter_choch_is_reject():
+    reports = _base()
+    reports["M5"] = _report("M5", "bullish", kind="CHOCH", price=1.30)
+    reports["M1"] = _report("M1", "bullish", kind="CHOCH", price=1.30)
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["broke_protected"] is True
+    assert result["verdict"] == "REJECT", result["verdict"]
+    assert {d["timeframe"] for d in result["contradictions"]} == {"M5", "M1"}
+
+
+def test_validator_reject_on_h4_invalidates_the_context():
+    reports = _base()
+    reports["H4"]["status"] = "REJECT"
+    result = _run_confluence(reports)
+    assert result["context"]["status"] == "REJECT"
+    assert result["verdict"] == "REJECT"
+
+
+def test_missing_timeframe_is_explicit_caution():
+    reports = _base()
+    reports.pop("M1")
+    result = _run_confluence(reports)
+    assert "M1" in result["missing"]
+    assert result["verdict"] == "CAUTION"
+    assert result["execution"]["status"] == "CAUTION"
+    assert any("M5/M1 missing" in reason for reason in result["execution"]["reasons"])
+
+
+def test_stale_context_is_caution():
+    reports = _base()
+    reports["H4"]["stale"] = True
+    result = _run_confluence(reports)
+    assert result["context"]["status"] == "CAUTION"
+    assert result["verdict"] == "CAUTION"
+
+
+def test_h4_choch_is_fresh_context_not_dominant():
+    reports = _base()
+    reports["H4"] = _report("H4", "bearish", kind="CHOCH")
+    result = _run_confluence(reports)
+    assert result["context"]["status"] == "CAUTION"
+    assert any("CHoCH" in reason for reason in result["context"]["reasons"])
+
+
+def test_fully_aligned_setup_is_valid():
+    result = _run_confluence(_base(), swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["context"]["status"] == "VALID"
+    assert result["setup"]["status"] == "VALID"
+    assert result["execution"]["status"] == "VALID"
+    assert result["verdict"] == "VALID", (result["verdict"], result["reasons"])
+
+
+# ---------------------------------------------------------------------------
+# Validator roles
+# ---------------------------------------------------------------------------
+
+
+def _snap(**over):
+    base = {"structure": [], "liquidity": {"swept_high": False, "swept_low": False},
+            "displacement": [], "order_blocks": [], "fvgs": [], "session": "london"}
+    base.update(over)
+    return base
+
+
+def test_validate_roles_maps_each_timeframe():
+    result = validate_roles(
+        {"H4": mk([1.0, 1.1], "H4"), "M5": mk([1.0, 1.1])},
+        {"H4": _snap(), "M5": _snap(displacement=[3])},
+        {"require": {"displacement": True}},
+    )
+    assert result["roles"]["confirmation"]["status"] == VALID
+    assert result["roles"]["trigger"]["status"] == CAUTION  # M1 missing, explicit
+    assert "M1" in result["missing"]
+    assert result["status"] == CAUTION
+
+
+def test_hierarchy_ranking_is_explicit():
+    ordered = sorted(HIERARCHY, key=timeframe_rank)
+    assert ordered == ["M1", "M5", "M15", "H1", "H4"]
+
+
+def test_mtf_cli_entry_point():
+    import json
+    import subprocess
+    from dataclasses import asdict
+
+    from _harness import ROOT
+
+    frames = {tf: [asdict(c) for c in mk([100 + i * 0.5 for i in range(30)], timeframe=tf)]
+              for tf in ("H4", "H1", "M15", "M5", "M1")}
+    as_of = "2026-01-01T09:17:30Z"
+    out = subprocess.run([sys.executable, str(ROOT / "analyst.py"), "mtf",
+                          "--data", "-", "--as-of", as_of],
+                         input=json.dumps(frames), capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    payload = json.loads(out.stdout)
+    assert payload["as_of"] == as_of
+    assert set(payload["timeframes"]) == {"H4", "H1", "M15", "M5", "M1"}
+    assert payload["verdict"] in ("VALID", "CAUTION", "REJECT")
+
+
+if __name__ == "__main__":
+    sys.exit(run(globals()))

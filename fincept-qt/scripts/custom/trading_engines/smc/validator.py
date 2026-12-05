@@ -121,3 +121,38 @@ def validate(candles_by_tf: dict[str, Sequence], snap_by_tf: dict[str, dict], sp
         "reasons": per_tf[confirm_tf]["reasons"],
         "blockers": per_tf[confirm_tf]["blockers"],
     }
+
+
+ROLE_TIMEFRAMES = {
+    "context": "H4",
+    "intermediate": "H1",
+    "setup": "M15",
+    "confirmation": "M5",
+    "trigger": "M1",
+}
+
+
+def validate_roles(candles_by_tf: dict[str, Sequence], snap_by_tf: dict[str, dict],
+                   spec: dict, roles: dict[str, str] | None = None) -> dict:
+    """Hierarchical view of the same rules: one status per role.
+
+    Unlike validate(), a missing timeframe is an explicit CAUTION for its role
+    instead of being silently absent, and the result keeps the role mapping so
+    the confluence engine can distinguish a context problem from a trigger one.
+    """
+    roles = roles or ROLE_TIMEFRAMES
+    per_role: dict[str, dict] = {}
+    missing: list[str] = []
+    for role, tf in roles.items():
+        if tf not in snap_by_tf:
+            per_role[role] = {"timeframe": tf, "status": CAUTION,
+                              "reasons": [f"{tf} missing"], "blockers": []}
+            missing.append(tf)
+            continue
+        status, reasons, blockers = _check(candles_by_tf.get(tf, []), snap_by_tf[tf], spec, tf)
+        per_role[role] = {"timeframe": tf, "status": status,
+                          "reasons": reasons, "blockers": blockers}
+
+    statuses = [entry["status"] for entry in per_role.values()]
+    worst = min(statuses, key=lambda status: _RANK[status]) if statuses else REJECT
+    return {"status": worst, "roles": per_role, "missing": missing}

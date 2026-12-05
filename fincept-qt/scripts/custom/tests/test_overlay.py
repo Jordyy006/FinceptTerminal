@@ -70,5 +70,23 @@ def test_empty_input():
     assert all(layer["count"] == 0 for layer in out["layers"])
 
 
+def test_provisional_overlay_is_separate():
+    from overlay import provisional_overlay
+
+    closed = mk([100, 100.5, 101, 100.5, 100, 100.5, 101, 101.5, 102])
+    forming = mk([100, 100.5, 101, 100.5, 100, 100.5, 101, 101.5, 102, 106])[-1]
+    provisional = provisional_overlay(closed, forming)
+    assert provisional, "a strong forming candle should produce provisional detections"
+    confirmed = build_overlay(closed)
+    confirmed_count = sum(layer["count"] for layer in confirmed["layers"])
+    for item in provisional:
+        assert item["provisional"] is True
+        assert item["confirmed_index"] >= len(closed)
+        assert item["layer"] != "premium_discount"
+    # Nothing provisional is part of the confirmed overlay.
+    assert confirmed_count == sum(layer["count"] for layer in confirmed["layers"])
+    assert provisional_overlay(closed, None) == []
+
+
 if __name__ == "__main__":
     sys.exit(run(globals()))

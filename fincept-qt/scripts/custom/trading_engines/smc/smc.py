@@ -9,6 +9,7 @@ SMC libraries are used only to cross-check detections.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Iterable, List, Optional, Sequence
 
 
@@ -175,18 +176,91 @@ def displacement(candles: Sequence[Candle], lookback: int = 5, mult: float = 1.5
     return out
 
 
-def session_of(timestamp: str) -> str:
-    """UTC session bucket from an ISO-8601 timestamp.
+def parse_timestamp(timestamp: str) -> datetime:
+    """ISO-8601 -> aware UTC datetime. MT5 rates are already UTC epochs."""
+    text = str(timestamp).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
-    London owns 07:00-16:00 UTC, so the London/New York overlap is reported as
-    "london" (the session that opened first). New York keeps 16:00-21:00 UTC.
+
+def _last_sunday(year: int, month: int) -> datetime:
+    day = datetime(year, month + 1, 1) - timedelta(days=1) if month < 12 else datetime(year, 12, 31)
+    while day.weekday() != 6:
+        day -= timedelta(days=1)
+    return day
+
+
+def _nth_sunday(year: int, month: int, n: int) -> datetime:
+    day = datetime(year, month, 1)
+    while day.weekday() != 6:
+        day += timedelta(days=1)
+    return day + timedelta(days=7 * (n - 1))
+
+
+def london_offset_hours(dt_utc: datetime) -> int:
+    """BST (UTC+1) between the last Sundays of March and October, 01:00 UTC."""
+    start = _last_sunday(dt_utc.year, 3).replace(hour=1)
+    end = _last_sunday(dt_utc.year, 10).replace(hour=1)
+    return 1 if start <= dt_utc.replace(tzinfo=None) < end else 0
+
+
+def newyork_offset_hours(dt_utc: datetime) -> int:
+    """EDT (UTC-4) from the 2nd Sunday of March 07:00 UTC to the 1st of November 06:00 UTC."""
+    start = _nth_sunday(dt_utc.year, 3, 2).replace(hour=7)
+    end = _nth_sunday(dt_utc.year, 11, 1).replace(hour=6)
+    return -4 if start <= dt_utc.replace(tzinfo=None) < end else -5
+
+
+def _local_hour(dt_utc: datetime, offset_hours: int) -> float:
+    local = dt_utc + timedelta(hours=offset_hours)
+    return local.hour + local.minute / 60.0
+
+
+# Session windows in local time. Priority mirrors the original engine: the
+# London/New York overlap is reported as "london" (the session that opened first).
+_TOKYO = (9.0, 18.0)
+_LONDON = (8.0, 17.0)
+_NEWYORK = (9.5, 17.0)
+
+SESSION_PROFILES = {
+    "fx": ("london", "newyork", "asia"),
+    "index": ("newyork",),
+    "commodity": ("london", "newyork"),
+    "synthetic": (),
+    "crypto": (),
+}
+
+
+def session_of(timestamp: str, category: str = "fx") -> str:
+    """Session bucket at an ISO-8601 timestamp, with DST.
+
+    `category` selects the instrument profile: forex follows London/New York/
+    Tokyo, cash indices follow New York, synthetic indices and crypto are
+    continuous markets. Timestamps are UTC (MT5 Python API contract); local
+    session windows are converted with explicit DST rules.
     """
-    hour = int(timestamp[11:13])
-    if 7 <= hour < 16:
+    try:
+        dt = parse_timestamp(timestamp)
+    except (ValueError, TypeError):
+        return "other"
+
+    profile = SESSION_PROFILES.get((category or "fx").lower(), SESSION_PROFILES["fx"])
+    if not profile:
+        return "continuous"
+
+    tokyo = _local_hour(dt, 9)
+    london = _local_hour(dt, london_offset_hours(dt))
+    newyork = _local_hour(dt, newyork_offset_hours(dt))
+
+    if "london" in profile and _LONDON[0] <= london < _LONDON[1]:
         return "london"
-    if 16 <= hour < 21:
+    if "newyork" in profile and _NEWYORK[0] <= newyork < _NEWYORK[1]:
         return "newyork"
-    if 0 <= hour < 7:
+    if "asia" in profile and _TOKYO[0] <= tokyo < _TOKYO[1]:
         return "asia"
     return "other"
 

@@ -8,11 +8,12 @@ Output is one JSON object on stdout. Three modes:
 
     python mt5_provider.py --symbol EURUSD --timeframe M1 --count 200
     python mt5_provider.py --symbol EURUSD --timeframe M1 --analyze
-    python mt5_provider.py --symbol EURUSD --mtf H1,M15,M5
+    python mt5_provider.py --symbol EURUSD --mtf H4,H1,M15,M5,M1
 
 `--analyze` adds the deterministic SMC snapshot for that timeframe.
 `--mtf` fetches several timeframes in one MT5 session and adds the
-multi-timeframe confluence report.
+multi-timeframe confluence report. The forming bar is kept for display
+(is_closed=false) and never fed to the SMC engine.
 """
 
 from __future__ import annotations
@@ -33,8 +34,9 @@ _SMC_DIR = _CUSTOM_ROOT / "trading_engines" / "smc"
 if str(_SMC_DIR) not in sys.path:
     sys.path.insert(0, str(_SMC_DIR))
 
-from smc import Candle, analyze  # noqa: E402
-from mtf import analyze_mtf  # noqa: E402
+from smc import Candle, analyze, parse_timestamp  # noqa: E402
+from mtf import TIMEFRAME_MINUTES, analyze_mtf  # noqa: E402
+from overlay import provisional_overlay  # noqa: E402
 
 _JOURNAL_DIR = _CUSTOM_ROOT / "trading_engines" / "journal"
 if str(_JOURNAL_DIR) not in sys.path:
@@ -61,7 +63,9 @@ def _iso(timestamp: int) -> str:
     return datetime.fromtimestamp(int(timestamp), tz=timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _candle(symbol: str, timeframe: str, c) -> Candle:
+def _candle(symbol: str, timeframe: str, c, as_of: datetime) -> Candle:
+    opened = datetime.fromtimestamp(int(c["time"]), tz=timezone.utc)
+    duration = TIMEFRAME_MINUTES.get(timeframe.upper(), 0)
     return Candle(
         symbol=symbol,
         timeframe=timeframe,
@@ -73,7 +77,8 @@ def _candle(symbol: str, timeframe: str, c) -> Candle:
         # copy_rates_from_pos returns numpy records: no dict-style .get().
         volume=float(c["tick_volume"]),
         source="MT5",
-        is_closed=True,
+        # The last rate is the bar still forming: it must never confirm SMC.
+        is_closed=(opened + timedelta(minutes=duration) <= as_of) if duration else True,
         quality={"stale": False, "spread_valid": True},
     )
 
@@ -98,11 +103,19 @@ def _open(symbol: str):
     if info is None:
         mt5.shutdown()
         raise RuntimeError(f"unknown symbol {symbol}: {mt5.last_error()}")
+    if not info.visible:
+        mt5.symbol_select(symbol, True)
     return mt5, info
 
 
-def _fetch(symbol: str, timeframes: Sequence[str], count: int) -> tuple[list[Candle], dict[str, list[Candle]]]:
-    """Fetch all requested timeframes inside a single MT5 session."""
+def _fetch(symbol: str, timeframes: Sequence[str], count: int,
+           as_of: datetime | None = None) -> tuple[list[Candle], dict[str, list[Candle]]]:
+    """Fetch all requested timeframes inside a single MT5 session.
+
+    Every candle carries a real `is_closed` flag; the forming bar is kept for
+    display but must be filtered before any SMC analysis.
+    """
+    as_of = as_of or datetime.now(timezone.utc)
     mt5, info = _open(symbol)
     try:
         first: list[Candle] = []
@@ -113,7 +126,7 @@ def _fetch(symbol: str, timeframes: Sequence[str], count: int) -> tuple[list[Can
             rates = mt5.copy_rates_from_pos(symbol, getattr(mt5, TIMEFRAMES[tf]), 0, count)
             if rates is None or len(rates) == 0:
                 raise RuntimeError(f"no rates for {symbol} {tf}: {mt5.last_error()}")
-            candles = [_candle(symbol, tf, c) for c in rates]
+            candles = [_candle(symbol, tf, c, as_of) for c in rates]
             by_tf[tf] = candles
             if not first:
                 first = candles
@@ -122,31 +135,57 @@ def _fetch(symbol: str, timeframes: Sequence[str], count: int) -> tuple[list[Can
         mt5.shutdown()
 
 
-def fetch_candles(symbol: str, timeframe: str = "M1", count: int = 300, with_analysis: bool = False) -> dict:
-    candles, _ = _fetch(symbol, [timeframe], count)
+def _split(candles: Sequence[Candle]) -> tuple[list[Candle], Candle | None]:
+    """(closed candles, forming candle or None). The forming bar is last."""
+    closed = [c for c in candles if c.is_closed]
+    forming = next((c for c in reversed(candles) if not c.is_closed), None)
+    return closed, forming
+
+
+def fetch_candles(symbol: str, timeframe: str = "M1", count: int = 300,
+                  with_analysis: bool = False, as_of: datetime | None = None) -> dict:
+    as_of = as_of or datetime.now(timezone.utc)
+    candles, _ = _fetch(symbol, [timeframe], count, as_of)
+    closed, forming = _split(candles)
     result: dict[str, Any] = {
         "symbol": symbol,
         "timeframe": timeframe,
+        "as_of": _iso(as_of.timestamp()),
         "count": len(candles),
+        "closed_count": len(closed),
         "candles": [_candle_dict(c) for c in candles],
+        "forming": _candle_dict(forming) if forming else None,
     }
     if with_analysis:
-        result["analysis"] = analyze(candles)
+        # Analysis sees closed candles only; the forming bar is display-only.
+        result["analysis"] = analyze(closed)
+        result["provisional"] = provisional_overlay(closed, forming)
     return result
 
 
-def fetch_mtf(symbol: str, timeframes: Sequence[str], count: int = 300) -> dict:
-    _, by_tf = _fetch(symbol, timeframes, count)
-    result: dict[str, Any] = {
+def fetch_mtf(symbol: str, timeframes: Sequence[str], count: int = 300,
+              as_of: datetime | None = None) -> dict:
+    as_of = as_of or datetime.now(timezone.utc)
+    _, by_tf = _fetch(symbol, timeframes, count, as_of)
+    closed_by_tf = {}
+    per_tf = {}
+    for tf, rows in by_tf.items():
+        closed, forming = _split(rows)
+        closed_by_tf[tf] = closed
+        per_tf[tf] = {
+            "count": len(closed),
+            "forming": forming is not None,
+            "last_closed": closed[-1].timestamp if closed else None,
+            "analysis": analyze(closed) if closed else None,
+            "provisional": provisional_overlay(closed, forming),
+        }
+    return {
         "symbol": symbol,
-        "timeframes": {
-            tf: {"count": len(candles), "candles": [_candle_dict(c) for c in candles],
-                 "analysis": analyze(candles)}
-            for tf, candles in by_tf.items()
-        },
-        "mtf": analyze_mtf(by_tf),
+        "as_of": _iso(as_of.timestamp()),
+        "timeframes": per_tf,
+        # One decision instant for all timeframes (see mtf.align_timeframes).
+        "mtf": analyze_mtf(closed_by_tf, as_of=as_of),
     }
-    return result
 
 
 def account_info() -> dict:
@@ -194,13 +233,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--timeframe", default="M1", choices=list(TIMEFRAMES))
     p.add_argument("--count", type=int, default=300)
     p.add_argument("--analyze", action="store_true")
-    p.add_argument("--mtf", nargs="?", const="H1,M15,M5", default=None,
-                   help="comma-separated timeframes (default H1,M15,M5)")
+    p.add_argument("--mtf", nargs="?", const="H4,H1,M15,M5,M1", default=None,
+                   help="comma-separated timeframes (default H4,H1,M15,M5,M1)")
+    p.add_argument("--as-of", default=None,
+                   help="UTC decision instant (ISO-8601); defaults to now")
     p.add_argument("--account", action="store_true")
     p.add_argument("--history", nargs="?", const=30, type=int, default=None,
                    help="closed MT5 positions as journal entries, N days (default 30)")
     p.add_argument("--history-symbol", default=None)
     a = p.parse_args(argv)
+    as_of = parse_timestamp(a.as_of) if a.as_of else None
 
     try:
         if a.history is not None:
@@ -209,9 +251,10 @@ def main(argv: list[str] | None = None) -> int:
             result = account_info()
         elif a.mtf:
             tfs = [t.strip().upper() for t in a.mtf.split(",") if t.strip()]
-            result = fetch_mtf(a.symbol, tfs, a.count)
+            result = fetch_mtf(a.symbol, tfs, a.count, as_of)
         else:
-            result = fetch_candles(a.symbol, a.timeframe, a.count, with_analysis=a.analyze)
+            result = fetch_candles(a.symbol, a.timeframe, a.count, with_analysis=a.analyze,
+                                   as_of=as_of)
     except Exception as exc:  # always emit valid JSON so the C++ producer can report it
         result = {"error": str(exc)}
 

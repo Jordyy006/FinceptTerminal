@@ -15,7 +15,8 @@ namespace fincept::datahub {
 namespace {
 
 constexpr const char* kMt5Script = "custom/data_providers/mt5/mt5_provider.py";
-constexpr const char* kMtfTimeframes = "H1,M15,M5";
+// H4 context, H1 intermediate, M15 setup, M5 confirmation, M1 trigger.
+constexpr const char* kMtfTimeframes = "H4,H1,M15,M5,M1";
 
 QJsonObject parse_result(const python::PythonResult& r, QString* error) {
     if (!r.success) {
@@ -41,7 +42,7 @@ QJsonObject parse_result(const python::PythonResult& r, QString* error) {
 Mt5Producer::Mt5Producer(QObject* parent) : QObject(parent) {}
 
 QStringList Mt5Producer::topic_patterns() const {
-    return {"smc:candle:*", "smc:analysis:*", "smc:mtf:*", "smc:account:*"};
+    return {"smc:candle:*", "smc:analysis:*", "smc:provisional:*", "smc:mtf:*", "smc:account:*"};
 }
 
 void Mt5Producer::refresh(const QStringList& topics) {
@@ -75,11 +76,12 @@ void Mt5Producer::refresh(const QStringList& topics) {
 void Mt5Producer::fetch_snapshot(const QString& symbol, const QString& timeframe) {
     const QString candle_topic = QStringLiteral("smc:candle:%1:%2").arg(symbol, timeframe);
     const QString analysis_topic = QStringLiteral("smc:analysis:%1:%2").arg(symbol, timeframe);
+    const QString provisional_topic = QStringLiteral("smc:provisional:%1:%2").arg(symbol, timeframe);
 
     python::PythonRunner::instance().run(
         kMt5Script,
         {"--symbol", symbol, "--timeframe", timeframe, "--count", "300", "--analyze"},
-        [this, candle_topic, analysis_topic](python::PythonResult r) {
+        [this, candle_topic, analysis_topic, provisional_topic](python::PythonResult r) {
             QString error;
             const QJsonObject obj = parse_result(r, &error);
             if (!error.isEmpty()) {
@@ -101,8 +103,11 @@ void Mt5Producer::fetch_snapshot(const QString& symbol, const QString& timeframe
             }
 
             auto& hub = DataHub::instance();
+            // Includes the forming bar (is_closed=false) for the chart; the
+            // analysis below only ever sees closed candles.
             hub.publish(candle_topic, candles);
             hub.publish(analysis_topic, obj.value("analysis").toObject().toVariantMap());
+            hub.publish(provisional_topic, obj.value("provisional").toArray().toVariantList());
         });
 }
 
@@ -111,14 +116,27 @@ void Mt5Producer::fetch_mtf(const QString& symbol) {
     python::PythonRunner::instance().run(
         kMt5Script,
         {"--symbol", symbol, "--mtf", kMtfTimeframes, "--count", "300"},
-        [this, topic](python::PythonResult r) {
+        [this, symbol, topic](python::PythonResult r) {
             QString error;
             const QJsonObject obj = parse_result(r, &error);
             if (!error.isEmpty()) {
                 fail(topic, error);
                 return;
             }
-            DataHub::instance().publish(topic, obj.toVariantMap());
+            auto& hub = DataHub::instance();
+            // Republish each timeframe's analysis so the chart tab can switch
+            // timeframe without a new MT5 round trip.
+            const QJsonObject per_tf = obj.value("timeframes").toObject();
+            for (auto it = per_tf.begin(); it != per_tf.end(); ++it) {
+                const QJsonObject entry = it.value().toObject();
+                if (entry.contains("analysis"))
+                    hub.publish(QStringLiteral("smc:analysis:%1:%2").arg(symbol, it.key()),
+                                entry.value("analysis").toVariant());
+                if (entry.contains("provisional"))
+                    hub.publish(QStringLiteral("smc:provisional:%1:%2").arg(symbol, it.key()),
+                                entry.value("provisional").toVariant());
+            }
+            hub.publish(topic, obj.toVariantMap());
         });
 }
 

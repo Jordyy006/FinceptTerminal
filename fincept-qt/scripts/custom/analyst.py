@@ -46,8 +46,9 @@ from advanced import monte_carlo, walk_forward  # noqa: E402
 from autopsy import autopsy  # noqa: E402
 from journal import JournalEntry, r_multiple, stats  # noqa: E402
 from mt5_sync import pair_deals, to_journal  # noqa: E402
+from mtf import analyze_mtf  # noqa: E402
 from orchestrator import run_team  # noqa: E402
-from overlay import build_overlay  # noqa: E402
+from overlay import build_overlay, provisional_overlay  # noqa: E402
 from performance import performance  # noqa: E402
 from replay import candle_from_dict, session_from_payload  # noqa: E402
 from risk import RiskLimits, check_limits, size_position  # noqa: E402
@@ -64,6 +65,7 @@ COMMANDS = {
     "walk-forward": "rolling folds over an equity curve",
     "orchestrate": "multi-agent committee over a context dict; can veto",
     "overlay": "chart-ready SMC primitives (structure, OB, FVG, liquidity, PD, displacement)",
+    "mtf": "hierarchical multi-timeframe confluence at one UTC instant (H4/H1/M15/M5/M1)",
     "replay": "one replay snapshot at --cursor: visible candles, optional SMC, simulated trades",
     "performance": "expectancy, profit factor, drawdown, win rate and R-multiple by instrument/session/timeframe/setup",
     "journal-import": "persist journal entries (e.g. MT5 history) in the local SQLite journal",
@@ -178,7 +180,23 @@ def cmd_overlay(args) -> dict:
     candles = [candle_from_dict(r) for r in rows]
     analysis = _read_payload(args.analysis) if args.analysis else None
     layers = [x.strip() for x in args.layers.split(",") if x.strip()] if args.layers else None
-    return build_overlay(candles, analysis, layers)
+    result = build_overlay(candles, analysis, layers)
+    if args.forming:
+        forming = candle_from_dict(_read_payload(args.forming))
+        result["provisional"] = provisional_overlay(candles, forming)
+    return result
+
+
+def cmd_mtf(args) -> dict:
+    payload = _read_payload(args.data)
+    if not isinstance(payload, dict):
+        raise ValueError("--data must be {timeframe: [candles]}")
+    candles_by_tf = {
+        tf: [candle_from_dict(r) for r in rows]
+        for tf, rows in payload.items()
+    }
+    spec = _read_payload(args.spec) if args.spec else None
+    return analyze_mtf(candles_by_tf, as_of=args.as_of, category=args.category, spec=spec)
 
 
 def cmd_replay(args) -> dict:
@@ -314,7 +332,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--candles", required=True, help="JSON array of candles (- for stdin)")
     p.add_argument("--analysis", default=None, help="JSON SMC snapshot (computed when omitted)")
     p.add_argument("--layers", default=None, help="comma-separated layer ids")
+    p.add_argument("--forming", default=None, help="JSON of the forming candle to label provisional detections")
     p.set_defaults(func=cmd_overlay)
+
+    p = sub.add_parser("mtf", help=COMMANDS["mtf"])
+    p.add_argument("--data", required=True, help="{timeframe: [candles]} (- for stdin)")
+    p.add_argument("--as-of", default=None, help="UTC decision instant (ISO-8601)")
+    p.add_argument("--category", default="fx", choices=("fx", "index", "commodity", "synthetic", "crypto"))
+    p.add_argument("--spec", default=None, help="JSON strategy spec for the validator")
+    p.set_defaults(func=cmd_mtf)
 
     p = sub.add_parser("replay", help=COMMANDS["replay"])
     p.add_argument("--payload", default=None, help="full session JSON (candles/cursor/actions/...)")

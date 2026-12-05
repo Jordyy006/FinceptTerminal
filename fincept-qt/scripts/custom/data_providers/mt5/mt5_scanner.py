@@ -48,7 +48,8 @@ def collect(symbols: list[str], timeframes: list[str], count: int) -> tuple[dict
     for symbol in symbols:
         try:
             first, by_tf = _fetch(symbol, timeframes, count)
-            data[symbol] = by_tf
+            # The forming bar must never reach the SMC scanner.
+            data[symbol] = {tf: [c for c in rows if c.is_closed] for tf, rows in by_tf.items()}
         except Exception as exc:  # MT5 missing, symbol unknown, no history...
             errors[symbol] = str(exc)
     return data, errors

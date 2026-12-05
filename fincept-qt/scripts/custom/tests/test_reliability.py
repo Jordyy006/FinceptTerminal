@@ -100,5 +100,25 @@ def test_scanner_isolates_a_failing_symbol():
     assert "OK" in data and "BROKEN" not in data
 
 
+def test_forming_bar_is_never_closed():
+    from datetime import datetime, timezone
+
+    from mt5_provider import _candle, _split
+
+    as_of = datetime(2026, 1, 1, 10, 5, 30, tzinfo=timezone.utc)
+
+    def row(hour, minute):
+        return {"time": int(datetime(2026, 1, 1, hour, minute, tzinfo=timezone.utc).timestamp()),
+                "open": 1.0, "high": 1.1, "low": 0.9, "close": 1.05, "tick_volume": 10}
+
+    closed = _candle("EURUSD", "M5", row(10, 0), as_of)   # closes 10:05 <= 10:05:30
+    forming = _candle("EURUSD", "M5", row(10, 5), as_of)  # closes 10:10
+    assert closed.is_closed is True
+    assert forming.is_closed is False
+    good, last = _split([closed, forming])
+    assert len(good) == 1
+    assert last is forming
+
+
 if __name__ == "__main__":
     sys.exit(run(globals()))

@@ -63,6 +63,8 @@ class SmcLabScreen : public QWidget {
     void rebuild_overlay();
     void paint_overlay(fincept::ui::CandleChart* chart, const QVariantMap& analysis,
                        const QVector<fincept::ui::CandleChart::Bar>& bars);
+    void paint_overlay_items(fincept::ui::CandleChart* chart, const QVariantList& items,
+                             const QVector<fincept::ui::CandleChart::Bar>& bars, bool provisional);
     void draw_replay_trades();
     double bar_time(int index) const;
 
@@ -88,6 +90,8 @@ class SmcLabScreen : public QWidget {
     // ---- market data ----
     QVector<QVariantMap> candles_;
     QVector<fincept::ui::CandleChart::Bar> bars_;
+    QVector<QVariantMap> closed_candles_;
+    QVector<fincept::ui::CandleChart::Bar> closed_bars_;
 
     // ---- replay state ----
     QJsonArray replay_actions_;
@@ -111,6 +115,12 @@ class SmcLabScreen : public QWidget {
     QCheckBox* cb_liquidity_ = nullptr;
     QCheckBox* cb_pd_ = nullptr;
     QCheckBox* cb_displacement_ = nullptr;
+    QCheckBox* cb_forming_ = nullptr;
+    QCheckBox* cb_provisional_ = nullptr;
+    QTableWidget* mtf_table_ = nullptr;
+    QLabel* context_label_ = nullptr;
+    QLabel* setup_label_ = nullptr;
+    QLabel* execution_label_ = nullptr;
 
     // ---- replay tab ----
     QTabWidget* tabs_ = nullptr;
