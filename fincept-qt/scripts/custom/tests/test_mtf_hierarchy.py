@@ -126,13 +126,23 @@ DEFAULT_EVENT_TIMES = {"H4": "08:00:00", "H1": "09:00:00", "M15": "09:45:00",
 
 def _report(tf, bias, kind="BOS", stale=False, status="VALID", price=1.1000, count=100,
             event_close=None, event_time=None, last_index=99, ob=0, fvg=0,
-            disp_index=None, disp_time=None, no_event=False):
+            disp_index=None, disp_time=None, disp_direction=None, no_event=False):
     event_time = event_time or f"2026-01-01T{DEFAULT_EVENT_TIMES.get(tf, '09:00:00')}Z"
     event_close = price if event_close is None else event_close
     zone_ob = [{"kind": "order_block", "direction": bias, "low": price - 0.01,
                 "high": price + 0.01, "created_index": last_index - 5}] if ob else []
     zone_fvg = [{"kind": "fvg", "direction": bias, "low": price - 0.01,
                  "high": price + 0.01, "created_index": last_index - 5}] if fvg else []
+    displacement = None
+    if disp_index is not None:
+        if disp_direction == "bearish":
+            d_open, d_close = price + 0.01, price
+        else:
+            d_open, d_close = price, price + 0.01
+        displacement = {"index": disp_index, "timestamp": disp_time, "close_time": disp_time,
+                        "open": d_open, "close": d_close,
+                        "direction": disp_direction or "bullish",
+                        "body": abs(d_close - d_open)}
     return {
         "timeframe": tf, "role": mtf.ROLES.get(tf, ""), "bias": bias,
         "last_event": None if no_event else {
@@ -140,12 +150,14 @@ def _report(tf, bias, kind="BOS", stale=False, status="VALID", price=1.1000, cou
             "close": event_close, "time": event_time, "close_time": event_time},
         "last_index": last_index,
         "count": count, "stale": stale, "status": status, "price": price,
+        "last_close_time": "2026-01-01T10:00:00Z",
         "zones": {"order_blocks": len(zone_ob), "fvgs": len(zone_fvg),
                   "active_order_blocks": zone_ob, "active_fvgs": zone_fvg},
-        "events": {"displacement": 1 if disp_index is not None else 0,
-                   "last_displacement_index": disp_index,
-                   "last_displacement_time": disp_time,
-                   "last_displacement_close_time": disp_time,
+        "events": {"displacement": 1 if displacement else 0,
+                   "last_displacement": displacement,
+                   "last_displacement_index": displacement["index"] if displacement else None,
+                   "last_displacement_time": displacement["timestamp"] if displacement else None,
+                   "last_displacement_close_time": displacement["close_time"] if displacement else None,
                    "swept_high": False, "swept_low": False},
         "session": "london", "age_seconds": 120,
         "last_closed": "2026-01-01T09:59:00Z",
@@ -330,6 +342,111 @@ def test_g14_g15_complete_chronological_setup_reaches_valid():
     assert result["execution"]["status"] == "VALID", result["execution"]
     assert all(result["execution"]["checks"].values()), result["execution"]["checks"]
     assert result["verdict"] == "VALID", (result["verdict"], result["reasons"])
+
+
+# ---------------------------------------------------------------------------
+# G16-G18
+# ---------------------------------------------------------------------------
+
+
+def test_g16_h1_breach_is_recorded_even_when_m1_is_back():
+    reports = _base()
+    reports["H1"] = _report("H1", "bearish", price=1.25, event_close=1.25)
+    reports["M1"] = _report("M1", "bearish", price=1.10)
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    events = result["structure_events"]["level_breach"]["events"]
+    h1 = next(e for e in events if e["timeframe"] == "H1")
+    assert h1["close_price"] == 1.25
+    assert h1["protected_level"] == 1.20
+    assert h1["close_time"] == "2026-01-01T10:00:00Z"
+    assert h1["kind"] == "LEVEL_BREACH"
+    assert h1["confirmed_structure"] is False
+    assert result["broke_protected"] is False  # M1 came back below
+    assert result["verdict"] == "CAUTION"
+
+
+def test_g17_m5_before_the_setup_is_caution():
+    reports = _base()
+    reports["M5"] = _report("M5", "bearish", event_time="2026-01-01T09:40:00Z")
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["execution"]["checks"]["m5_after_setup"] is False
+    assert result["execution"]["status"] == "CAUTION"
+    assert any("M5 confirmation predates" in reason for reason in result["execution"]["reasons"])
+
+
+def test_g17_missing_m5_confirmation_is_caution():
+    reports = _base()
+    reports["M5"] = _report("M5", "bearish", no_event=True)
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["execution"]["checks"]["m5_confirmed"] is False
+    assert result["execution"]["status"] == "CAUTION"
+
+
+def test_g17_stale_m5_confirmation_is_caution():
+    reports = _base()
+    reports["M15"] = _report("M15", "bearish", ob=1, event_time="2026-01-01T07:40:00Z")
+    reports["M5"] = _report("M5", "bearish", event_time="2026-01-01T08:00:00Z")
+    reports["M1"] = _report("M1", "bearish", event_time="2026-01-01T09:57:00Z")
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["execution"]["checks"]["m5_after_setup"] is True
+    assert result["execution"]["checks"]["m5_fresh"] is False
+    assert result["execution"]["status"] == "CAUTION"
+    assert any("M5 confirmation is stale" in reason for reason in result["execution"]["reasons"])
+
+
+def test_g18_bearish_displacement_in_bullish_context_is_rejected():
+    reports = _base(bear=False)
+    reports["M1"] = _report("M1", "bullish", event_time="2026-01-01T09:52:00Z",
+                            disp_index=98, disp_time="2026-01-01T09:57:00Z",
+                            disp_direction="bearish")
+    result = _run_confluence(reports, swings=[SwingPoint(10, "HL", 1.00)])
+    assert result["execution"]["checks"]["direction_matches"] is False
+    assert result["execution"]["status"] == "CAUTION"
+
+
+def test_g18_bullish_displacement_in_bearish_context_is_rejected():
+    reports = _base()
+    reports["M1"] = _report("M1", "bearish", event_time="2026-01-01T09:52:00Z",
+                            disp_index=98, disp_time="2026-01-01T09:57:00Z",
+                            disp_direction="bullish")
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["execution"]["checks"]["direction_matches"] is False
+    assert result["execution"]["status"] == "CAUTION"
+
+
+def test_g18_displacement_matching_the_context_can_be_retained():
+    reports = _base(bear=False)
+    reports["M1"] = _report("M1", "bullish", event_time="2026-01-01T09:52:00Z",
+                            disp_index=98, disp_time="2026-01-01T09:57:00Z",
+                            disp_direction="bullish")
+    result = _run_confluence(reports, swings=[SwingPoint(10, "HL", 1.00)])
+    assert result["execution"]["checks"]["direction_matches"] is True
+    assert result["execution"]["status"] == "VALID"
+    assert result["verdict"] == "VALID"
+
+
+def test_g18_future_trigger_timestamp_is_rejected():
+    reports = _base()
+    reports["M1"] = _report("M1", "bearish", event_time="2026-01-01T10:05:00Z")
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["execution"]["checks"]["trigger_fresh"] is False
+    assert result["execution"]["status"] == "CAUTION"
+    assert any("stale or in the future" in reason for reason in result["execution"]["reasons"])
+
+
+def test_g17_g18_complete_sequence_with_displacement_is_valid():
+    reports = _base()
+    reports["M15"] = _report("M15", "bearish", kind="CHOCH", ob=1,
+                             event_time="2026-01-01T09:45:00Z")
+    reports["M5"] = _report("M5", "bearish", event_time="2026-01-01T09:50:00Z")
+    reports["M1"] = _report("M1", "bearish", event_time="2026-01-01T09:52:00Z",
+                            disp_index=98, disp_time="2026-01-01T09:57:00Z",
+                            disp_direction="bearish")
+    result = _run_confluence(reports, swings=[SwingPoint(10, "LH", 1.20)])
+    assert result["execution"]["checks"]["m5_after_setup"] is True
+    assert result["execution"]["checks"]["after_m5"] is True
+    assert result["execution"]["status"] == "VALID"
+    assert result["verdict"] == "VALID"
 
 
 def test_validator_reject_on_h4_invalidates_the_context():

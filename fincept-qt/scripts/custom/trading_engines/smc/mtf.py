@@ -144,7 +144,20 @@ def _report(snap: dict, candles: Sequence[Candle], tf: str, meta: dict, category
             last_event_dict["close"] = bar.close
             last_event_dict["time"] = bar.timestamp
             last_event_dict["close_time"] = _iso(candle_close_time(bar, tf))
-    last_displacement = snap["displacement"][-1] if snap["displacement"] else None
+    displacement_rows = []
+    for index in snap["displacement"][-5:]:
+        bar = candles[index]
+        displacement_rows.append({
+            "index": index,
+            "timestamp": bar.timestamp,
+            "close_time": _iso(candle_close_time(bar, tf)),
+            "open": bar.open,
+            "close": bar.close,
+            # Direction of the actual impulse candle, not a structural bias.
+            "direction": "bullish" if bar.close >= bar.open else "bearish",
+            "body": abs(bar.close - bar.open),
+        })
+    last_displacement = displacement_rows[-1] if displacement_rows else None
     active_ob = [z for z in snap["order_blocks"] if not z.mitigated and not z.invalidated]
     active_fvg = [z for z in snap["fvgs"] if not z.mitigated and not z.invalidated]
     pd = snap["premium_discount"]
@@ -174,12 +187,11 @@ def _report(snap: dict, candles: Sequence[Candle], tf: str, meta: dict, category
         },
         "events": {
             "displacement": len(snap["displacement"]),
+            "displacements": displacement_rows,
             "last_displacement": last_displacement,
-            "last_displacement_index": last_displacement,
-            "last_displacement_time": candles[last_displacement].timestamp
-            if last_displacement is not None else None,
-            "last_displacement_close_time": _iso(candle_close_time(candles[last_displacement], tf))
-            if last_displacement is not None else None,
+            "last_displacement_index": last_displacement["index"] if last_displacement else None,
+            "last_displacement_time": last_displacement["timestamp"] if last_displacement else None,
+            "last_displacement_close_time": last_displacement["close_time"] if last_displacement else None,
             "swept_high": snap["liquidity"]["swept_high"],
             "swept_low": snap["liquidity"]["swept_low"],
             "equal_highs": len(snap["liquidity"]["equal_highs"]),
@@ -238,7 +250,7 @@ def _protected_level(swings, bias: str) -> float | None:
 
 def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict | None = None,
                stale_factor: float = 2.0, trigger_max_age_bars: int = 5,
-               recent_bars: int = 10) -> dict:
+               confirmation_max_age_bars: int = 5, recent_bars: int = 10) -> dict:
     """Hierarchical confluence with correction / contradiction / invalidation."""
     detailed = per_timeframe_report(candles_by_tf, as_of, category, spec, stale_factor)
     reports = detailed["timeframes"]
@@ -306,15 +318,37 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
         htf_invalidation = {"timeframe": "H4", "kind": "HTF_INVALIDATION",
                             "reason": "H4 CHoCH plus a confirmed intermediate contradiction"}
 
+    confirmed_tfs = {d["timeframe"] for d in contradictions}
+    breach_events = []
+    if protected is not None:
+        # G16: every timeframe is checked independently against the H4 level,
+        # even when its structural bias still matches H4.
+        for tf in ("H1", "M15", "M5", "M1"):
+            if tf not in available:
+                continue
+            report = reports[tf]
+            close = float(report.get("price") or 0.0)
+            if close <= 0:
+                continue
+            beyond = close > protected if context_bias == "bearish" else close < protected
+            if not beyond:
+                continue
+            confirmed = tf in confirmed_tfs
+            breach_events.append({
+                "timeframe": tf,
+                "close_price": close,
+                "protected_level": protected,
+                "close_time": report.get("last_close_time"),
+                "kind": "STRUCTURE_CONTRADICTION" if confirmed else "LEVEL_BREACH",
+                "confirmed_structure": confirmed,
+            })
+
     level_breach = None
-    breached_by = [d["timeframe"] for d in divergences if d["kind"] in ("level_breach", "contradiction")]
-    if broke_protected or breached_by:
-        # G12: this exists independently of divergences. A M1 close beyond the
-        # level caps the verdict at CAUTION even when every bias agrees.
-        level_breach = {"timeframe": lowest, "price": price, "protected_level": protected,
-                        "direction": context_bias,
-                        "confirmed_structure": bool(contradictions),
-                        "breached_by": breached_by,
+    if breach_events or broke_protected:
+        level_breach = {"protected_level": protected, "direction": context_bias,
+                        "breached_by": [e["timeframe"] for e in breach_events],
+                        "confirmed_structure": any(e["confirmed_structure"] for e in breach_events),
+                        "events": breach_events,
                         "lowest_tf_beyond": broke_protected}
 
     # ---- Context ----
@@ -397,7 +431,9 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
     execution_status = "CAUTION"
     execution_reasons, execution_blockers = [], []
     execution_checks = {"trigger_confirmed": False, "trigger_fresh": False, "after_setup": False,
-                        "after_m5": False, "direction_matches": False, "m5_m1_aligned": False}
+                        "after_m5": False, "direction_matches": False, "m5_m1_aligned": False,
+                        "m5_confirmed": False, "m5_fresh": False, "m5_after_setup": False,
+                        "m5_direction_matches": False}
     m5 = reports.get("M5", {})
     m1 = reports.get("M1", {})
     if "M5" not in available or "M1" not in available:
@@ -420,6 +456,15 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
         m5_event = m5.get("last_event") or {}
         m5_time = _dt(m5_event.get("close_time"))
 
+        # G17: the confirmation itself must exist, follow the setup and be fresh.
+        m5_max_age = confirmation_max_age_bars * timeframe_minutes("M5") * 60
+        m5_age = (as_of_dt - m5_time).total_seconds() if m5_time else None
+        execution_checks["m5_confirmed"] = bool(m5_event)
+        execution_checks["m5_after_setup"] = bool(m5_time and setup_time and m5_time > setup_time)
+        execution_checks["m5_fresh"] = m5_age is not None and 0 <= m5_age <= m5_max_age
+        execution_checks["m5_direction_matches"] = bool(
+            m5_event) and m5_event.get("direction") == context_bias
+
         candidates = []
         m1_event = m1.get("last_event") or {}
         if m1_event.get("close_time"):
@@ -427,19 +472,22 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
                                "time": m1_event.get("close_time"), "index": m1_event.get("index"),
                                "direction": m1_event.get("direction")})
         events = m1.get("events") or {}
-        if events.get("last_displacement_close_time"):
+        displacement = events.get("last_displacement") or {}
+        if displacement.get("close_time"):
+            # G18: the impulse candle's own direction, never the M1 bias.
             candidates.append({"source": "displacement", "kind": "displacement",
-                               "time": events.get("last_displacement_close_time"),
-                               "index": events.get("last_displacement_index"),
-                               "direction": m1.get("bias")})
+                               "time": displacement.get("close_time"),
+                               "index": displacement.get("index"),
+                               "direction": displacement.get("direction")})
         trigger = max(candidates, key=lambda c: _dt(c["time"])) if candidates else None
         trigger_time = _dt(trigger["time"]) if trigger else None
         m1_last_index = int(m1.get("last_index", 0))
         execution_checks["trigger_confirmed"] = bool(
             trigger and trigger.get("index") is not None and int(trigger["index"]) <= m1_last_index)
         max_age_seconds = trigger_max_age_bars * timeframe_minutes("M1") * 60
-        execution_checks["trigger_fresh"] = bool(
-            trigger_time and (as_of_dt - trigger_time).total_seconds() <= max_age_seconds)
+        trigger_age = (as_of_dt - trigger_time).total_seconds() if trigger_time else None
+        # 0 <= age <= limit: a future timestamp is rejected too.
+        execution_checks["trigger_fresh"] = trigger_age is not None and 0 <= trigger_age <= max_age_seconds
         execution_checks["after_setup"] = bool(
             trigger_time and (setup_time is None or trigger_time > setup_time))
         execution_checks["after_m5"] = bool(
@@ -452,11 +500,19 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
         if not execution_checks["trigger_confirmed"]:
             execution_reasons.append("no confirmed M1 trigger on a closed candle")
         elif not execution_checks["trigger_fresh"]:
-            execution_reasons.append("M1 trigger is stale")
+            execution_reasons.append("M1 trigger is stale or in the future")
+        elif not execution_checks["m5_confirmed"]:
+            execution_reasons.append("no M5 confirmation event")
+        elif not execution_checks["m5_after_setup"]:
+            execution_reasons.append("M5 confirmation predates the M15 setup")
         elif not execution_checks["after_setup"]:
             execution_reasons.append("M1 trigger predates the M15 setup")
         elif not execution_checks["after_m5"]:
             execution_reasons.append("M1 trigger predates the M5 confirmation")
+        elif not execution_checks["m5_fresh"]:
+            execution_reasons.append("M5 confirmation is stale")
+        elif not execution_checks["m5_direction_matches"]:
+            execution_reasons.append("M5 confirmation direction does not match the H4 context")
         elif not execution_checks["direction_matches"]:
             execution_reasons.append("M1 trigger direction does not match the H4 context")
         elif not execution_checks["m5_m1_aligned"]:
