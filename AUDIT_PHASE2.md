@@ -262,5 +262,51 @@ Les 113 tests précédents sont conservés. Aucune modification C++, aucun ordre
 Phase 3 non commencée. `AUDIT_PHASE2.md` est inclus dans le même commit que le
 moteur et les tests, pour la traçabilité.
 
+## 6. SMC Historical Backtest Engine (2026-12-06)
+
+Décision de conception : le backtest est un consommateur des moteurs existants
+(`smc`, `mtf`, `risk`, `performance`, `advanced`), pas une réimplémentation.
+
+### Composants (`scripts/custom/backtest/smc_backtest_engine.py`)
+
+| Bloc | Rôle |
+|---|---|
+| Loader | Pagination MT5 par `pos` (≤ 50 000 barres/appel, `page_size` configurable), déduplication par timestamp, tri, exclusion des bougies non clôturées, détection des trous (dont week-ends), hash SHA-256 du dataset |
+| Replay `as_of` | `AsOfSeries` : bisect sur les heures de clôture ; une TF ne voit jamais une bougie qui se clôture après l'instant de décision |
+| Snapshots | Fenêtre glissante documentée par TF (`--window`), cache par index, confluence MTF recalculée uniquement quand la signature d'un snapshot change |
+| State machine | `IDLE → CONTEXT_READY → SETUP_FORMING → CONFIRMED → ENTRY_EXECUTED → CLOSED / INVALIDATED` |
+| Gate d'entrée | `analyze_mtf(...)["verdict"] == "VALID"` uniquement |
+| Risque | 0,25 % par défaut via `risk.size_position` avec `tick_size` / `tick_value` réels ; volume arrondi au `volume_step`, plafonné à `volume_max`, rejeté sous `volume_min` |
+| Stop / cible | Stop structurel M15 + buffer figé à l'entrée, TP = 2R |
+| Sortie | SL avant TP si les deux sont touchés dans la même bougie (pas de ticks), gap au-delà du stop rempli à l'ouverture |
+| Coûts | Brut et net séparés : spread et swap estimés, commission **non inventée** (`commission_verified=false` sauf `--fees-per-lot`) |
+| Rapport | Performance, segments 60/20/20, walk-forward, Monte Carlo 5 000, notes de limites |
+| Checkpoint | Reprise JSON (`--checkpoint`, `--resume`) vérifiée identique à un run ininterrompu |
+
+### Tests (`tests/test_backtest_engine.py`, 15)
+
+```
+loader pagination/dédup/limite · bougie en formation exclue · trous détectés
+hash indépendant de la taille de page · as_of sans futur · confluence sur closes only
+spec d'instrument · volume plafonné et minimum rejeté · SL avant TP · TP/SL/gap
+mapping d'états · gate VALID + dry-run sans entrée · reprise checkpoint identique
+segments 60/20/20 · rapport avec Monte Carlo et walk-forward
+```
+
+### Résultats
+
+- Suite complète locale : **134 tests**, tous verts (119 précédents + 15).
+- CLI de bout en bout sur dataset sauvegardé (`--load-data`, sans MT5) :
+  60 pas évalués, 60 CAUTION, 0 trade — attendu sur données synthétiques.
+
+### Limites
+
+- Le dry-run réel V75 **n'a pas été exécuté** dans cet environnement :
+  `MT5 initialize: false (-10003, IPC initialize failed, Pipe server didn't answer)`.
+- La profondeur d'historique (M1 50 000 depuis 2026-09-27, H4 17 378 barres,
+  etc.) provient de la session kernel de l'utilisateur et n'est pas reproductible ici.
+- Aucune statistique de rentabilité n'est annoncée : le moteur ne produit que
+  des mesures, avec les coûts non vérifiés explicitement signalés.
+
 
 
