@@ -302,10 +302,17 @@ def _context_from_args(args) -> dict:
     journal_entries = _read_payload(args.journal) if args.journal else None
     news = _read_payload(args.news) if args.news else None
     macro = _read_payload(args.macro) if args.macro else None
-    return build_market_context(
+    context = build_market_context(
         args.instrument, candles_by_tf, category=args.category, as_of=args.as_of,
         spec=spec, journal_entries=journal_entries, news_items=news, macro_items=macro,
         start_equity=args.start_equity, risk_pct=args.risk_pct)
+    info = context.get("instrument", {})
+    if info.get("category_mismatch"):
+        # An explicit incoherent choice is refused, not silently used.
+        raise ValueError(
+            f"category mismatch: {info.get('symbol')} looks like "
+            f"{info.get('inferred_category')}, not {info.get('requested_category')}")
+    return context
 
 
 def cmd_research_plan(args) -> dict:
@@ -358,7 +365,9 @@ def cmd_workspace(args) -> dict:
     with ResearchWorkspace(args.db or workspace_default_path()) as ws:
         if args.action == "start":
             timeframes = [t.strip() for t in (args.timeframes or "").split(",") if t.strip()]
-            return ws.start(args.instrument, args.category, timeframes, args.as_of or "")
+            # "auto" is resolved here: the stored session keeps a real category.
+            category = resolve_category(args.instrument, args.category)["category"]
+            return ws.start(args.instrument, category, timeframes, args.as_of or "")
         if args.action == "save":
             result = _read_payload(args.result) if args.result else None
             return ws.save(args.session, result=result, status=args.status) or {"error": "session not found"}
@@ -564,8 +573,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--status", default="completed",
                    choices=("pending", "running", "completed", "cancelled", "failed"))
     p.add_argument("--instrument", default="Volatility 75 Index")
-    p.add_argument("--category", default="synthetic",
-                   choices=("fx", "index", "commodity", "synthetic", "crypto"))
+    p.add_argument("--category", default="auto",
+                   choices=("auto", "fx", "index", "commodity", "synthetic", "crypto"))
     p.add_argument("--timeframes", default="H4,H1,M15,M5,M1")
     p.add_argument("--as-of", default=None)
     p.add_argument("--limit", type=int, default=20)

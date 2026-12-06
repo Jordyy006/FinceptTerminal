@@ -428,6 +428,49 @@ Preuves extraites du log :
 - `dist/FinceptTerminal.exe` produit ;
 - 198 tests Python exécutés sur le runner, tous verts.
 
+## 17. P3.8 - Catégorie résolue et chaîne de recherche vérifiée
+
+### Bug corrigé
+
+`AiResearchScreen` passait `--category auto` à `workspace --action start`, dont
+le parser n'acceptait que les catégories réelles : argparse sortait en code 2
+(`invalid choice: 'auto'`). Deux corrections :
+
+1. `workspace` accepte désormais `auto` et le résout via
+   `resolve_category(instrument, "auto")` avant stockage.
+2. L'écran récupère `instrument.category` du MarketContext et transmet cette
+   valeur résolue à `workspace start`, plus jamais la valeur brute du combo.
+
+Une catégorie explicitement incohérente est maintenant refusée par le CLI
+(`_context_from_args` lève `ValueError: category mismatch: ...`), en plus du
+contrôle de l'écran.
+
+### Chaîne de bout en bout vérifiée
+
+`tests/test_research_workflow.py` exécute les vrais processus CLI dans l'ordre :
+
+```
+context (5 TF, as_of UTC)
+ -> workspace start        (V75 auto => synthetic)
+ -> research-plan          (10 agents)
+ -> dix rapports           (seul maillon simulé : LlmService est C++)
+ -> research-evaluate      (verdict moteur inchangé)
+ -> workspace save         (statut completed)
+ -> workspace get          (résultat relu depuis SQLite)
+```
+
+Cas couverts :
+- V75 + auto -> synthetic, EURUSD + auto -> fx, XAUUSD + auto -> commodity ;
+- EURUSD + synthetic explicitement -> refusé ;
+- chaîne complète ci-dessus.
+
+Total : **201 tests** Python verts (contre 198). Aucun test retiré.
+Le chaînage C++ réel (appels `LlmService` compris) est compilé par la CI, mais
+son exécution nécessite un provider LLM dans le terminal.
+
+Limites restantes : premier run LLM réel, validation MT5/Weltrade réelle,
+backtest V75 réel.
+
 ### 16.2 Architecture AgentService / LlmService - décision documentée
 
 L'écran appelle `LlmService::chat_streaming` agent par agent au lieu de passer

@@ -1,0 +1,124 @@
+"""End-to-end CLI chain for the AI Research workflow (LLM calls stubbed).
+
+context -> workspace start -> research-plan -> ten agent answers ->
+research-evaluate -> workspace save -> workspace get
+
+The only non-real link is the model call itself: LlmService is C++ and no
+provider is reachable from this environment, so each agent answer is a
+well-formed report produced locally. Everything else is the real CLI.
+"""
+
+import json
+import subprocess
+import sys
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+
+from _harness import ROOT, run
+from test_market_context import END, frames
+
+CLI = ROOT / "analyst.py"
+
+
+def _call(args, payload=None):
+    result = subprocess.run([sys.executable, str(CLI), *args],
+                            input=json.dumps(payload) if payload is not None else None,
+                            capture_output=True, text=True, timeout=300)
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        data = {"_raw": result.stdout[-500:], "_err": result.stderr[-500:]}
+    return result.returncode, data
+
+
+def _frames_payload():
+    return {tf: [asdict(c) for c in rows] for tf, rows in frames().items()}
+
+
+def _write(payload) -> str:
+    tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+    json.dump(payload, tmp)
+    tmp.close()
+    return tmp.name
+
+
+def _raw_report(agent: str) -> str:
+    payload = {
+        "agent": agent, "role": agent,
+        "findings": ["structure observed on the shared context"],
+        "evidence": [{"claim": "structure", "source": "context:snapshot", "timestamp": END}],
+        "scenarios": {"bullish": [], "bearish": []},
+        "invalidations": [], "confidence": "low", "insufficient_evidence": False,
+    }
+    if agent == "macro_analyst":
+        payload["findings"] = ["NOT_APPLICABLE for a synthetic index"]
+    elif agent == "quant_analyst":
+        payload["findings"] = []
+        payload["insufficient_evidence"] = True
+    elif agent == "red_team":
+        payload["findings"] = ["smc_analyst: the evidence is thin"]
+    return json.dumps(payload)
+
+
+def test_workspace_auto_category():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = str(Path(tmp) / "research.db")
+        for instrument, expected in (("Volatility 75 Index", "synthetic"),
+                                     ("EURUSD", "fx"), ("XAUUSD", "commodity")):
+            code, session = _call(["workspace", "--action", "start", "--db", db,
+                                   "--instrument", instrument, "--category", "auto"])
+            assert code == 0, session
+            assert session["category"] == expected, (instrument, session)
+
+
+def test_context_cli_refuses_explicit_mismatch():
+    code, data = _call(["context", "--data", "-", "--instrument", "EURUSD",
+                        "--category", "synthetic"], _frames_payload())
+    assert code == 1
+    assert "category mismatch" in data.get("error", ""), data
+
+
+def test_full_research_chain():
+    payload = _frames_payload()
+    code, context = _call(["context", "--data", "-", "--as-of", END,
+                           "--category", "auto"], payload)
+    assert code == 0, context
+    assert context["instrument"]["category"] == "synthetic"
+
+    context_path = _write(context)
+    with tempfile.TemporaryDirectory() as tmp:
+        db = str(Path(tmp) / "research.db")
+        code, session = _call(["workspace", "--action", "start", "--db", db,
+                               "--instrument", "Volatility 75 Index",
+                               "--category", context["instrument"]["category"],
+                               "--timeframes", "H4,H1,M15,M5,M1"])
+        assert code == 0, session
+        assert session["category"] == "synthetic"
+
+        code, plan = _call(["research-plan", "--context", f"@{context_path}"])
+        assert code == 0, plan
+        assert len(plan["agents"]) == 10
+
+        reports = {entry["agent"]: _raw_report(entry["agent"]) for entry in plan["agents"]}
+        reports_path = _write(reports)
+        code, evaluation = _call(["research-evaluate", "--context", f"@{context_path}",
+                                  "--reports", f"@{reports_path}"])
+        assert code == 0, evaluation
+        assert evaluation["decision"]["engine_verdict"] == context["smc"]["mtf"]["verdict"]
+
+        result_path = _write(evaluation)
+        code, saved = _call(["workspace", "--action", "save", "--db", db,
+                             "--session", session["id"], "--result", f"@{result_path}"])
+        assert code == 0, saved
+        assert saved["status"] == "completed"
+
+        code, fetched = _call(["workspace", "--action", "get", "--db", db,
+                               "--session", session["id"]])
+        assert code == 0
+        assert fetched["result"]["decision"]["ai_conclusion"] in (
+            "WAIT", "NO_SETUP", "WATCH_OPPORTUNITY")
+
+
+if __name__ == "__main__":
+    sys.exit(run(globals()))

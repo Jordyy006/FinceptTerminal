@@ -185,7 +185,7 @@ void AiResearchScreen::start_research() {
 
     call_python(kResearchAnalyst, {"context", "--data", "-", "--instrument", instrument,
                            "--category", category}, data,
-                [this, instrument, category](const QJsonObject& context) {
+                [this, instrument](const QJsonObject& context) {
                     const QJsonObject info = context.value("instrument").toObject();
                     if (info.value("category_mismatch").toBool()) {
                         set_status(tr("Category mismatch: %1 looks like %2, not %3.")
@@ -197,10 +197,13 @@ void AiResearchScreen::start_research() {
                         return;
                     }
                     context_path_ = temp_json(context);
+                    // The session stores the category the context resolved
+                    // (V75 -> synthetic), never the raw "auto" from the combo.
+                    const QString resolved_category = info.value("category").toString();
                     context_view_->setPlainText(
                         QString::fromUtf8(QJsonDocument(context).toJson(QJsonDocument::Indented)));
                     call_python(kResearchAnalyst, {"workspace", "--action", "start", "--instrument", instrument,
-                                           "--category", category,
+                                           "--category", resolved_category,
                                            "--timeframes", "H4,H1,M15,M5,M1"}, {},
                                 [this](const QJsonObject& session) {
                                     session_id_ = session.value("id").toString();
