@@ -64,7 +64,8 @@ void AiResearchScreen::build_ui() {
     bar->addWidget(instrument_);
     bar->addWidget(new QLabel(tr("Category"), this));
     category_ = new QComboBox(this);
-    category_->addItems({"synthetic", "fx", "index", "commodity", "crypto"});
+    category_->addItems({"auto", "synthetic", "fx", "index", "commodity", "crypto"});
+    category_->setCurrentIndex(0);
     bar->addWidget(category_);
     run_ = new QPushButton(tr("Run research"), this);
     cancel_ = new QPushButton(tr("Cancel"), this);
@@ -106,7 +107,12 @@ void AiResearchScreen::build_ui() {
     connect(cancel_, &QPushButton::clicked, this, &AiResearchScreen::cancel_research);
     connect(history_, &QListWidget::itemClicked, this, &AiResearchScreen::open_session);
     connect(instrument_, &QComboBox::currentTextChanged, this,
-            [this](const QString&) { request_data(); });
+            [this](const QString&) {
+                // Never keep a category picked for another instrument: "auto"
+                // lets the Python classifier decide (EURUSD is not synthetic).
+                category_->setCurrentIndex(0);
+                request_data();
+            });
 }
 
 void AiResearchScreen::subscribe_topics() {
@@ -167,6 +173,8 @@ void AiResearchScreen::start_research() {
     agent_prompts_ = QJsonArray();
     agent_answers_ = QJsonObject();
     agent_index_ = 0;
+    agent_retries_ = 0;
+    cancelled_ = false;
     session_id_.clear();
     run_->setEnabled(false);
     cancel_->setEnabled(true);
@@ -178,6 +186,16 @@ void AiResearchScreen::start_research() {
     call_python(kAnalyst, {"context", "--data", "-", "--instrument", instrument,
                            "--category", category}, data,
                 [this, instrument, category](const QJsonObject& context) {
+                    const QJsonObject info = context.value("instrument").toObject();
+                    if (info.value("category_mismatch").toBool()) {
+                        set_status(tr("Category mismatch: %1 looks like %2, not %3.")
+                                       .arg(info.value("symbol").toString(),
+                                            info.value("inferred_category").toString(),
+                                            info.value("requested_category").toString()));
+                        run_->setEnabled(true);
+                        cancel_->setEnabled(false);
+                        return;
+                    }
                     context_path_ = temp_json(context);
                     context_view_->setPlainText(
                         QString::fromUtf8(QJsonDocument(context).toJson(QJsonDocument::Indented)));
@@ -256,6 +274,21 @@ void AiResearchScreen::on_llm_finished(const ai_chat::LlmResponse& response) {
         return;
     }
 
+    if (!response.success && agent_retries_ < 2 && !cancelled_) {
+        ++agent_retries_;
+        if (agent_table_->item(agent_index_, 1))
+            agent_table_->item(agent_index_, 1)->setText(tr("retry %1").arg(agent_retries_));
+        set_status(tr("Agent %1 failed (%2) - retry %3/2")
+                       .arg(current_agent_, response.error.left(80))
+                       .arg(agent_retries_));
+        QTimer::singleShot(1500 * agent_retries_, this, [this] {
+            if (!cancelled_)
+                start_next_agent();
+        });
+        return;
+    }
+    agent_retries_ = 0;
+
     if (!response.success) {
         QJsonObject error;
         error.insert(QStringLiteral("error"), response.error);
@@ -295,8 +328,11 @@ void AiResearchScreen::evaluate() {
 }
 
 void AiResearchScreen::cancel_research() {
-    if (!pending_session_.isEmpty())
+    cancelled_ = true;
+    if (!pending_session_.isEmpty()) {
         ai_chat::LlmService::instance().cancel_active_request(pending_session_);
+        pending_session_.clear();
+    }
     if (!session_id_.isEmpty()) {
         call_python(kAnalyst, {"workspace", "--action", "cancel", "--session", session_id_}, {},
                     [this](const QJsonObject&) {

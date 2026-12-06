@@ -63,6 +63,8 @@ class AiResearchScreen : public QWidget {
     QJsonArray agent_prompts_;
     QJsonObject agent_answers_;
     int agent_index_ = 0;
+    int agent_retries_ = 0;
+    bool cancelled_ = false;
     QString current_agent_;
     QString pending_session_;
     QString reply_buffer_;

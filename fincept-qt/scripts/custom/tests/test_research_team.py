@@ -229,8 +229,9 @@ def test_one_failing_agent_does_not_stop_the_team():
 
     result = run_research(ctx(), llm)
     assert "RuntimeError" in result["reports"]["smc_analyst"]["error"]
+    assert result["reports"]["smc_analyst"]["attempts"] == 2  # one retry
     assert result["reports"]["bull_researcher"]["payload"]["agent"] == "bull_researcher"
-    assert result["budget"]["calls"] == 10
+    assert result["budget"]["calls"] == 11
 
 
 def test_cancellation_stops_before_the_next_call():
@@ -259,6 +260,35 @@ def test_team_config_has_no_secret():
     assert len(config["members"]) == 10
     assert "api_key" not in text and "sk-" not in text
     assert config["members"][1]["model"] == "openai/gpt-test"
+
+
+def test_llm_failure_is_retried_once():
+    attempts = {"n": 0}
+
+    def flaky(agent, messages):
+        if agent == "smc_analyst" and attempts["n"] == 0:
+            attempts["n"] += 1
+            raise RuntimeError("model timeout")
+        return fake_llm(agent, messages)
+
+    result = run_research(ctx(), flaky, ResearchConfig(max_retries=1))
+    entry = result["reports"]["smc_analyst"]
+    assert entry["payload"]["agent"] == "smc_analyst"
+    assert entry["attempts"] == 2
+    assert result["budget"]["calls"] == 11
+
+
+def test_exhausted_retry_keeps_the_error_and_the_other_reports():
+    def always(agent, messages):
+        if agent == "smc_analyst":
+            raise RuntimeError("provider down")
+        return fake_llm(agent, messages)
+
+    result = run_research(ctx(), always, ResearchConfig(max_retries=1))
+    assert "RuntimeError" in result["reports"]["smc_analyst"]["error"]
+    assert result["reports"]["smc_analyst"]["attempts"] == 2
+    assert result["reports"]["bull_researcher"]["payload"]["agent"] == "bull_researcher"
+    assert result["budget"]["calls"] == 11
 
 
 def test_cross_examination_flags_overconfidence_unaddressed_and_unattributed():

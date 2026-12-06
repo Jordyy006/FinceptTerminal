@@ -42,6 +42,40 @@ from validator import validate_roles  # noqa: E402
 ENGINE = "fincept-quant-intelligence/market-context"
 ATR_PERIOD = 14
 
+SYNTHETIC_HINTS = ("volatility", "boom", "crash", "step index", "jump ", "range break",
+                   "drift switch", "gainx", "painx", "dex ")
+INDEX_HINTS = ("us30", "us500", "nas100", "spx", "ger40", "uk100", "jp225", "hk50",
+               "dax", "ftse", "cac", "nikkei", "index")
+COMMODITY_HINTS = ("xau", "xag", "wti", "brent", "usoil", "ngas", "copper", "gold", "silver")
+CRYPTO_HINTS = ("btc", "eth", "sol", "xrp", "doge", "bnb", "ada")
+CURRENCIES = {"usd", "eur", "gbp", "jpy", "chf", "cad", "aud", "nzd", "mxn", "zar",
+              "try", "sek", "nok", "pln", "hkd", "sgd", "cnh"}
+
+
+def instrument_category(symbol: str) -> str:
+    """Best-effort category of an instrument name (never a market prediction)."""
+    s = (symbol or "").strip().lower()
+    if any(hint in s for hint in SYNTHETIC_HINTS):
+        return "synthetic"
+    if any(hint in s for hint in CRYPTO_HINTS):
+        return "crypto"
+    if any(hint in s for hint in INDEX_HINTS):
+        return "index"
+    if any(hint in s for hint in COMMODITY_HINTS):
+        return "commodity"
+    if len(s) == 6 and (s[:3] in CURRENCIES or s[3:] in CURRENCIES):
+        return "fx"
+    return "fx"
+
+
+def resolve_category(symbol: str, requested: str | None = None) -> dict:
+    """'auto' -> inferred category; an explicit wrong choice is reported, not hidden."""
+    inferred = instrument_category(symbol)
+    requested = (requested or "auto").lower()
+    resolved = inferred if requested == "auto" else requested
+    return {"category": resolved, "requested": requested, "inferred": inferred,
+            "mismatch": resolved != inferred}
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -134,6 +168,8 @@ def build_market_context(symbol: str, candles_by_tf: dict, category: str = "fx",
                          start_equity: float | None = None, risk_pct: float = 1.0,
                          generated_at: str | None = None) -> dict:
     """One snapshot shared by every agent of a research run."""
+    resolved = resolve_category(symbol, category)
+    category = resolved["category"]
     mtf = confluence(candles_by_tf, as_of=as_of, category=category, spec=spec)
     as_of_iso = mtf["as_of"]
 
@@ -196,6 +232,10 @@ def build_market_context(symbol: str, candles_by_tf: dict, category: str = "fx",
     missing = list(mtf.get("missing", []))
     stale = [tf for tf, row in per_timeframe.items() if row.get("stale")]
     warnings = []
+    if resolved["mismatch"]:
+        warnings.append(
+            f"instrument/category mismatch: {symbol} looks like {resolved['inferred']} "
+            f"but {resolved['requested']} was requested")
     for tf, row in per_timeframe.items():
         if row.get("dropped_unclosed"):
             warnings.append(f"{tf}: {row['dropped_unclosed']} unclosed candle(s) excluded")
@@ -217,7 +257,10 @@ def build_market_context(symbol: str, candles_by_tf: dict, category: str = "fx",
     context = {
         "engine": ENGINE,
         "as_of": as_of_iso,
-        "instrument": {"symbol": symbol, "category": category},
+        "instrument": {"symbol": symbol, "category": category,
+                       "requested_category": resolved["requested"],
+                       "inferred_category": resolved["inferred"],
+                       "category_mismatch": resolved["mismatch"]},
         "smc": {
             "per_timeframe": per_timeframe,
             "mtf": {

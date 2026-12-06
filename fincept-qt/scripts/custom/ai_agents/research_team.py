@@ -34,6 +34,7 @@ class ResearchConfig:
     max_chars_per_agent: int = 6000
     max_llm_calls: int = 12
     max_total_chars: int = 200000
+    max_retries: int = 1
 
 
 def team_config(models: dict | None = None) -> dict:
@@ -110,29 +111,38 @@ def run_research(context: dict, llm_fn, config: ResearchConfig | None = None,
             transcript.append({"agent": agent, "skipped": "char_budget"})
             return entry
 
-        budget["calls"] += 1
-        budget["chars_in"] += chars_in
-        try:
-            raw = llm_fn(agent, messages) or ""
-            error = None
-        except Exception as exc:  # a failed agent must not kill the team
-            raw = ""
-            error = f"{type(exc).__name__}: {exc}"
+        raw, error, attempts = "", None, 0
+        while attempts <= config.max_retries:
+            if budget["calls"] >= config.max_llm_calls:
+                error = "llm call budget exhausted during retry"
+                break
+            budget["calls"] += 1
+            budget["chars_in"] += chars_in
+            attempts += 1
+            try:
+                raw = llm_fn(agent, messages) or ""
+                error = None
+                break
+            except Exception as exc:  # retry, then isolate the failure
+                raw = ""
+                error = f"{type(exc).__name__}: {exc}"
         budget["chars_out"] += len(raw)
 
         if error:
-            entry = {"payload": None, "validation": {"ok": False, "errors": [error]}, "error": error}
+            entry = {"payload": None, "validation": {"ok": False, "errors": [error]},
+                     "error": error, "attempts": attempts}
         else:
             payload, parse_error = parse_agent_json(raw)
             if parse_error:
                 entry = {"payload": None, "validation": {"ok": False, "errors": [parse_error]},
-                         "raw_excerpt": raw[:2000]}
+                         "raw_excerpt": raw[:2000], "attempts": attempts}
             else:
                 entry = {"payload": payload,
-                         "validation": validate_report(payload, agent, context)}
+                         "validation": validate_report(payload, agent, context),
+                         "attempts": attempts}
         reports[agent] = entry
         transcript.append({"agent": agent, "chars_in": chars_in, "chars_out": len(raw),
-                           "error": entry.get("error", "")})
+                           "attempts": attempts, "error": entry.get("error", "")})
         return entry
 
     for agent in ANALYSIS_AGENTS:

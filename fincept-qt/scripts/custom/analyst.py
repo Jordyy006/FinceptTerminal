@@ -48,7 +48,7 @@ from autopsy import autopsy  # noqa: E402
 from journal import JournalEntry, r_multiple, stats  # noqa: E402
 from intel_hub import IntelHub  # noqa: E402
 from knowledge_base import KnowledgeBase, default_path as knowledge_default_path  # noqa: E402
-from market_context import build_market_context  # noqa: E402
+from market_context import build_market_context, resolve_category  # noqa: E402
 from mt5_sync import pair_deals, to_journal  # noqa: E402
 from mtf import analyze_mtf  # noqa: E402
 from orchestrator import run_team  # noqa: E402
@@ -394,8 +394,9 @@ def cmd_intel(args) -> dict:
         raise ValueError("--requests must be a JSON array of {source, params}")
     hub = IntelHub(cache_path=args.cache)
     collection = hub.collect(requests)
-    return {"collection": collection,
-            "context": hub.market_context(collection, args.instrument, args.category)}
+    resolved = resolve_category(args.instrument, args.category)
+    return {"collection": collection, "category": resolved,
+            "context": hub.market_context(collection, args.instrument, resolved["category"])}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -523,8 +524,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--data", default=None, help="{timeframe: [candles]} (- for stdin)")
         sp.add_argument("--context", default=None,
                         help="existing MarketContext JSON (@file); skips --data")
-        sp.add_argument("--category", default="synthetic",
-                        choices=("fx", "index", "commodity", "synthetic", "crypto"))
+        sp.add_argument("--category", default="auto",
+                        choices=("auto", "fx", "index", "commodity", "synthetic", "crypto"))
         sp.add_argument("--as-of", default=None, help="UTC decision instant (ISO-8601)")
         sp.add_argument("--spec", default=None, help="JSON strategy spec for the validator")
         sp.add_argument("--journal", default=None, help="JSON array of journal entries")
@@ -587,8 +588,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="JSON array of {source, params} (- for stdin)")
     p.add_argument("--cache", default=None)
     p.add_argument("--instrument", default="Volatility 75 Index")
-    p.add_argument("--category", default="synthetic",
-                   choices=("fx", "index", "commodity", "synthetic", "crypto"))
+    p.add_argument("--category", default="auto",
+                   choices=("auto", "fx", "index", "commodity", "synthetic", "crypto"))
     p.set_defaults(func=cmd_intel)
 
     return parser

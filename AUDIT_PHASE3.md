@@ -388,3 +388,88 @@ Aucune logique SMC, risque ou performance dans l'écran.
   (ni Qt ni MSVC sur cette machine).
 
 Suite complète : **194 tests** Python verts.
+
+## 16. P3.8 - Clôture (2e passe)
+
+### 16.1 Échec CI `47645785216` - diagnostic et correctif
+
+- Premier test défaillant : `test_report_has_monte_carlo_and_walk_forward`
+  (`test_backtest_engine.py`).
+- Traceback : `ValueError: hour must be in 0..23`, levée par
+  `datetime.fromisoformat` dans `split_60_20_20`.
+- Cause : les dates de sortie étaient générées par
+  `f"2026-01-01T{i:02d}:00:00Z"` ; le 25e trade produisait `T24:00:00Z`.
+  Python 3.14 local tolère cette forme, le Python du runner Windows la rejette.
+- Correctif minimal : `datetime(2026, 1, 1) + timedelta(hours=i)`.
+  Aucun test supprimé, aucune couverture réduite.
+- Run suivant : `47646064757` sur `54ba28b`.
+
+### 16.2 Architecture AgentService / LlmService - décision documentée
+
+L'écran appelle `LlmService::chat_streaming` agent par agent au lieu de passer
+par `AgentService::run_team`.
+
+Pourquoi c'est conservé :
+
+1. `AgentService`/`finagent_core` possède sa propre boucle d'outils et son
+   schéma d'équipe, alors que nos agents ont des contrats JSON, des données
+   autorisées par rôle, une validation et un Red Team déterministes.
+2. L'appel direct réutilise **exactement le même** `LlmService`, `ModelRouter`
+   et `ProviderCatalog` : ce n'est pas un second système de providers ou de
+   clés.
+3. La boucle de l'écran est du transport (prompt -> réponse -> prompt suivant),
+   sans aucun calcul SMC, risque ou performance.
+4. `ToolPolicy::None` est délibéré : recherche en lecture seule, sans outils
+   d'exécution.
+
+Compromis assumés : pas de bibliothèque de runs durables ni de scheduler
+d'`AgentService` ; annulation via `LlmService::cancel_active_request` et le
+drapeau `cancel_requested` du workspace.
+
+Migration possible plus tard sans refonte : brancher le même couple
+`research-plan` / `research-evaluate` sur un exécuteur `AgentService`, les
+moteurs Python et les contrats restant identiques.
+
+### 16.3 Instrument et catégorie
+
+`market_context.resolve_category()` :
+
+- `auto` (défaut du CLI et de l'écran) déduit la catégorie du nom
+  (`Volatility 75 Index` -> synthetic, `EURUSD` -> fx, `XAUUSD` -> commodity,
+  `US30` -> index, `BTCUSD` -> crypto) ;
+- un choix explicite incohérent est **conservé mais signalé**
+  (`instrument.category_mismatch = true` et un avertissement dans
+  `data_quality`), et l'écran refuse de lancer la recherche dans ce cas ;
+- changer d'instrument remet la catégorie sur `auto`.
+
+### 16.4 Retry LLM
+
+- Python : `ResearchConfig.max_retries` (1 par défaut). Une exception du
+  fournisseur est retentée en respectant le budget d'appels ; le rapport garde
+  `attempts`, et un échec définitif n'empêche pas les autres agents.
+- C++ : l'écran retente deux fois un agent en échec avant de poursuivre, sauf
+  annulation. L'annulation interrompt aussi la temporisation de retry.
+
+Tests : `test_llm_failure_is_retried_once`,
+`test_exhausted_retry_keeps_the_error_and_the_other_reports`.
+
+### 16.5 Scénario de démonstration (premier run LLM réel)
+
+À exécuter dans le terminal, avec MT5 connecté et un provider configuré :
+
+1. Ouvrir MetaTrader 5, se connecter au compte voulu, le laisser ouvert.
+2. Lancer Fincept en administrateur, ouvrir `AI Research`.
+3. Instrument `Volatility 75 Index`, catégorie `auto`, attendre les bougies
+   H4/H1/M15/M5/M1.
+4. `Run research` : contexte commun -> plan -> 10 agents -> évaluation.
+5. Vérifier dans la table que chaque agent passe `done` (ou `retry` puis `done`),
+   que les sessions sont corrélées et que le rapport final affiche
+   `engine_verdict` inchangé et `ai_conclusion`.
+6. Cliquer `Cancel` en cours de route : la session doit finir `cancelled`.
+7. Rouvrir la recherche depuis l'historique.
+
+Vérifié aujourd'hui par tests : contexte, plan, contrats, Red Team, décision,
+sauvegarde, annulation, retry, historique. Non vérifié : les réponses réelles du
+modèle, faute de provider LLM joignable dans cet environnement.
+
+Suite complète : **198 tests** Python verts.
