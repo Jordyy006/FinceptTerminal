@@ -265,9 +265,13 @@ def test_checkpoint_resume_matches_uninterrupted():
 
 
 def _trades(n=10):
+    from datetime import datetime, timedelta
+
+    base = datetime(2026, 1, 1)
     return [{"symbol": "V75", "session": "london", "timeframe": "M1", "setup": "smc_mtf",
              "bias": "buy" if i % 2 else "sell", "r_multiple": 1.0 if i % 3 else -1.0,
-             "executed": True, "exit_time": f"2026-01-01T{i:02d}:00:00Z",
+             "executed": True,
+             "exit_time": (base + timedelta(hours=i)).isoformat() + "Z",
              "pnl": 10.0 if i % 3 else -10.0,
              "equity_before": 10000.0 + i * 10.0} for i in range(n)]
 
