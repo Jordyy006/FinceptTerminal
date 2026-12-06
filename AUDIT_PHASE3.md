@@ -404,6 +404,30 @@ Suite complète : **194 tests** Python verts.
   Aucun test supprimé, aucune couverture réduite.
 - Run suivant : `47646064757` sur `54ba28b`.
 
+### 16.1b Deuxième échec CI (compilation) et clôture
+
+Le run `47648218909` (`a3530da`) a échoué à l'étape `Build` :
+
+```
+AiResearchScreen.cpp(33,23): error C2374: 'fincept::screens::anonymous-namespace::kAnalyst':
+  redefinition; multiple initialization
+AiResearchScreen.cpp(33,23): error C2086: redefinition
+```
+
+Cause : le build unity regroupe `AiResearchScreen.cpp` et `SmcLabScreen.cpp` dans
+la même unité de compilation, et les deux définissent un `kAnalyst` en namespace
+anonyme. Correctif : renommage en `kResearchAnalyst` **et** exclusion du nouvel
+écran des batches unity (`SKIP_UNITY_BUILD_INCLUSION TRUE`), comme les autres
+écrans à helpers locaux. Aucun test retiré.
+
+Run final `47652508192` sur `7c19de4` : **Windows x64 success**.
+
+Preuves extraites du log :
+- `AiResearchScreen.cpp` compilé ;
+- `build/Release/FinceptTerminal.exe 64 bit, release executable [QML]` ;
+- `dist/FinceptTerminal.exe` produit ;
+- 198 tests Python exécutés sur le runner, tous verts.
+
 ### 16.2 Architecture AgentService / LlmService - décision documentée
 
 L'écran appelle `LlmService::chat_streaming` agent par agent au lieu de passer
