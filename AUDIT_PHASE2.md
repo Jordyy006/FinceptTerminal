@@ -308,5 +308,20 @@ segments 60/20/20 · rapport avec Monte Carlo et walk-forward
 - Aucune statistique de rentabilité n'est annoncée : le moteur ne produit que
   des mesures, avec les coûts non vérifiés explicitement signalés.
 
+### Corrections de la revue (5 points)
+
+| Point relevé | Correction | Test |
+|---|---|---|
+| Cache MTF périmé : signature sans le dernier indice/prix | La signature inclut désormais l'indice de bougie et `close/high/low` par TF | `test_snapshot_signature_changes_with_a_new_candle` |
+| Entrée au close de la bougie de signal | Entrée à l'**ouverture de la bougie suivante**, état `pending` sauvegardé dans le checkpoint | `test_entry_fills_at_the_next_bar_open` |
+| Risque/P&L recalculés via `contract_size` alors que le sizing utilise `tick_size/tick_value` | Convention monétaire unique `_money()` alignée sur le sizing ; repli `contract_size` seulement si tick absent, et exposé | `test_volume_is_capped_and_minimum_is_enforced`, `test_money_convention_is_recorded` |
+| Monte Carlo recevant des R comme rendements | Monte Carlo sur `pnl / equity_before` par trade, avec `monte_carlo_basis` explicite | `test_report_has_monte_carlo_and_walk_forward` |
+| Découpage 60/20/20 par nombre de trades | Découpage **chronologique** sur la période du dataset, frontières exposées par segment | `test_split_60_20_20_is_temporal` |
+
+La catégorie par défaut du CLI est maintenant `synthetic` (V75 et indices Deriv) ;
+`--category fx` reste disponible pour le Forex.
+
+Total : **137 tests** (contre 134), dont **18** pour `test_backtest_engine.py`.
+
 
 

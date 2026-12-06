@@ -264,11 +264,18 @@ class SnapshotProvider:
 
     def _signature(self, tf: str, as_of: datetime):
         snap = self.analysis(tf, as_of)
-        if not snap:
-            return (tf, 0, -1, -1, 0, 0, False, False)
+        index = self.series[tf].index_at(as_of)
+        if not snap or index == 0:
+            return (tf, index, None, None, None, 0, -1, -1, 0, 0, False, False)
+        bar = self.series[tf].candles[index - 1]
         last = snap["structure"][-1] if snap["structure"] else None
         displacement = snap["displacement"]
-        return (tf, len(snap["structure"]), last.index if last else -1,
+        # The last candle itself is part of the signature: a new bar (or a new
+        # close/high/low) can change zone interaction even when no new SMC
+        # event was detected. Without it the confluence cache returned a stale
+        # verdict.
+        return (tf, index, bar.close, bar.high, bar.low,
+                len(snap["structure"]), last.index if last else -1,
                 displacement[-1] if displacement else -1,
                 len(snap["order_blocks"]), len(snap["fvgs"]),
                 snap["liquidity"]["swept_high"], snap["liquidity"]["swept_low"])
@@ -309,7 +316,7 @@ class BacktestConfig:
     max_steps: int = 0
     dry_run: bool = False
     fee_per_lot: float | None = None
-    category: str = "index"
+    category: str = "synthetic"
 
     def to_dict(self) -> dict:
         row = asdict(self)
@@ -335,6 +342,7 @@ class EngineState:
     cursor: int = 0
     trades: list = field(default_factory=list)
     position: Position | None = None
+    pending: dict | None = None
     counters: Counter = field(default_factory=Counter)
     signals: Counter = field(default_factory=Counter)
     rejections: Counter = field(default_factory=Counter)
@@ -342,6 +350,7 @@ class EngineState:
     def to_dict(self) -> dict:
         return {"cursor": self.cursor, "trades": self.trades,
                 "position": asdict(self.position) if self.position else None,
+                "pending": self.pending,
                 "counters": dict(self.counters), "signals": dict(self.signals),
                 "rejections": dict(self.rejections)}
 
@@ -394,20 +403,33 @@ class SmcBacktestEngine:
             vol = min(vol, self.spec.volume_max)
         return vol
 
-    def _try_enter(self, snapshot: dict, index: int) -> Position | None:
-        if index <= 0:
+    def _money(self, price_distance: float, volume: float) -> float:
+        """One money convention everywhere: MT5's tick math when available.
+
+        Sizing already uses tick_size/tick_value; risk and P&L must use the same
+        convention or they disagree with the position size.
+        """
+        if self.spec.tick_size > 0 and self.spec.tick_value > 0:
+            return price_distance / self.spec.tick_size * self.spec.tick_value * volume
+        return price_distance * (self.spec.contract_size or 1.0) * volume
+
+    def money_convention(self) -> str:
+        return ("tick_value" if (self.spec.tick_size > 0 and self.spec.tick_value > 0)
+                else "contract_size_fallback")
+
+    def _try_enter(self, bias: str, index: int, as_of: datetime | None = None,
+                   entry_price: float | None = None) -> Position | None:
+        if index <= 0 or bias not in ("bullish", "bearish"):
             return None
         bar = self.m1[index]
-        as_of = candle_close_time(bar)
+        as_of = as_of or candle_close_time(bar)
         m15 = self.provider.analysis("M15", as_of)
         if not m15:
             return None
-        bias = (snapshot.get("context") or {}).get("bias") or snapshot.get("bias")
-        if bias not in ("bullish", "bearish"):
-            return None
         swings = m15["swings"]
         buffer = self.config.sl_buffer_points * (self.spec.point or 0.0)
-        entry = bar.close
+        # The protocol enters at the NEXT quote, never at the signal candle close.
+        entry = bar.open if entry_price is None else entry_price
         if bias == "bullish":
             levels = [s.price for s in swings if s.kind in ("HL", "LL") and s.price < entry]
             if not levels:
@@ -429,7 +451,7 @@ class SmcBacktestEngine:
         if volume <= 0 or volume < (self.spec.volume_min or 0):
             self._rejections_ref["volume_below_min"] += 1
             return None
-        risk_money = abs(entry - stop) * volume * (self.spec.contract_size or 1.0)
+        risk_money = self._money(abs(entry - stop), volume)
         return Position(
             side="buy" if bias == "bullish" else "sell",
             entry=entry, stop=stop, target=target, volume=volume,
@@ -459,11 +481,12 @@ class SmcBacktestEngine:
             return {"price": price, "reason": "TP"}
         return None
 
-    def _close_trade(self, position: Position, exit_price: float, reason: str, bar) -> dict:
+    def _close_trade(self, position: Position, exit_price: float, reason: str, bar,
+                     equity_before: float) -> dict:
         direction = 1.0 if position.side == "buy" else -1.0
-        contract = self.spec.contract_size or 1.0
-        gross = (exit_price - position.entry) * direction * position.volume * contract
-        spread_cost = position.spread_points * (self.spec.point or 0.0) * position.volume * contract
+        # Same tick convention as size_position: price distance -> money.
+        gross = self._money((exit_price - position.entry) * direction, position.volume)
+        spread_cost = self._money(position.spread_points * (self.spec.point or 0.0), position.volume)
         commission = (self.config.fee_per_lot or 0.0) * position.volume * 2.0
         held = max(0.0, (_parse(bar.timestamp) - _parse(position.entry_time)).total_seconds() / 86400.0)
         swap_rate = self.spec.swap_long if position.side == "buy" else self.spec.swap_short
@@ -486,10 +509,13 @@ class SmcBacktestEngine:
             "exit_reason": reason,
             "followed_plan": True,
             "entry_time": position.entry_time,
+            "entry_index": position.entry_index,
             "exit_time": bar.timestamp,
             "volume": position.volume,
             "pnl": net,
             "pnl_gross": gross,
+            "equity_before": equity_before,
+            "money_convention": self.money_convention(),
             "costs": {"spread": spread_cost, "commission": commission, "swap": swap,
                       "commission_verified": self.config.fee_per_lot is not None,
                       "swap_estimated": True},
@@ -509,11 +535,33 @@ class SmcBacktestEngine:
             as_of = candle_close_time(bar)
             evaluate = self.config.step <= 1 or index % self.config.step == 0
 
+            # A VALID signal from the previous bar fills at THIS bar's open, the
+            # next quote - never at the signal candle's close.
+            if st.pending is not None and st.position is None and \
+                    index > int(st.pending.get("signal_index", -1)):
+                bias = st.pending.get("bias", "")
+                signal_as_of = st.pending.get("as_of")
+                entry_as_of = _parse(signal_as_of) if signal_as_of else as_of
+                position = self._try_enter(bias, index, as_of=entry_as_of, entry_price=bar.open)
+                st.pending = None
+                if position:
+                    st.position = position
+                    st.counters["ENTRY_EXECUTED"] += 1
+                    # The entry bar itself can already hit SL/TP; check it now.
+                    exit_event = self._check_exit(position, bar)
+                    if exit_event:
+                        equity_before = self.config.start_balance + sum(t["pnl"] for t in st.trades)
+                        st.trades.append(self._close_trade(position, exit_event["price"],
+                                                           exit_event["reason"], bar, equity_before))
+                        st.position = None
+                        st.counters["CLOSED"] += 1
+
             if st.position is not None and index > st.position.entry_index:
                 exit_event = self._check_exit(st.position, bar)
                 if exit_event:
+                    equity_before = self.config.start_balance + sum(t["pnl"] for t in st.trades)
                     st.trades.append(self._close_trade(st.position, exit_event["price"],
-                                                       exit_event["reason"], bar))
+                                                       exit_event["reason"], bar, equity_before))
                     st.position = None
                     st.counters["CLOSED"] += 1
 
@@ -524,11 +572,13 @@ class SmcBacktestEngine:
                     st.signals[verdict] += 1
                     current = self._state_for(snapshot)
                     st.counters[current] += 1
-                    if verdict == "VALID" and not self.config.dry_run:
-                        position = self._try_enter(snapshot, index)
-                        if position:
-                            st.position = position
-                            st.counters["ENTRY_EXECUTED"] += 1
+                    if verdict == "VALID" and not self.config.dry_run and st.pending is None:
+                        st.pending = {
+                            "signal_index": index,
+                            "bias": (snapshot.get("context") or {}).get("bias") or snapshot.get("bias", ""),
+                            "as_of": as_of.isoformat().replace("+00:00", "Z"),
+                        }
+                        st.counters["SIGNAL_VALID"] += 1
 
             st.cursor += 1
             steps += 1
@@ -539,7 +589,9 @@ class SmcBacktestEngine:
 
         if st.position is not None and st.cursor >= total - 1 and self.m1:
             last = self.m1[-1]
-            st.trades.append(self._close_trade(st.position, last.close, "END_OF_DATA", last))
+            equity_before = self.config.start_balance + sum(t["pnl"] for t in st.trades)
+            st.trades.append(self._close_trade(st.position, last.close, "END_OF_DATA", last,
+                                              equity_before))
             st.position = None
         if checkpoint_path:
             save_checkpoint(checkpoint_path, st)
@@ -560,28 +612,50 @@ def load_checkpoint(path) -> EngineState:
     position = Position(**payload["position"]) if payload.get("position") else None
     return EngineState(cursor=int(payload.get("cursor", 0)),
                        trades=payload.get("trades", []), position=position,
+                       pending=payload.get("pending"),
                        counters=Counter(payload.get("counters", {})),
                        signals=Counter(payload.get("signals", {})),
                        rejections=Counter(payload.get("rejections", {})))
 
 
-def split_60_20_20(trades: list[dict]) -> dict:
-    ordered = sorted(trades, key=lambda t: t.get("exit_time") or "")
-    n = len(ordered)
-    if n == 0:
-        return {"train": {"trades": 0}, "validation": {"trades": 0}, "test": {"trades": 0}}
-    a, b = int(round(n * 0.6)), int(round(n * 0.8))
-    return {
-        "train": performance(ordered[:a]),
-        "validation": performance(ordered[a:b]),
-        "test": performance(ordered[b:]),
-    }
+def split_60_20_20(trades: list[dict], start=None, end=None) -> dict:
+    """Chronological split of the market period, not of the trade count.
+
+    Boundaries are 60 % / 20 % / 20 % of [start, end] (the dataset period when
+    given, otherwise the trades' own exit-time span). Trades are assigned by
+    their exit time, so a quiet period can legitimately leave a segment empty.
+    """
+    times = [_parse(t["exit_time"]) for t in trades if t.get("exit_time")]
+    start_dt = _parse(start) if start else (min(times) if times else None)
+    end_dt = _parse(end) if end else (max(times) if times else None)
+    if start_dt is None or end_dt is None:
+        return {"train": performance([]), "validation": performance([]),
+                "test": performance([])}
+
+    span = max(0.0, (end_dt - start_dt).total_seconds())
+    cut1 = start_dt + timedelta(seconds=span * 0.6)
+    cut2 = start_dt + timedelta(seconds=span * 0.8)
+    buckets = {"train": [], "validation": [], "test": []}
+    for trade in trades:
+        when = _parse(trade["exit_time"]) if trade.get("exit_time") else start_dt
+        key = "train" if when < cut1 else ("validation" if when < cut2 else "test")
+        buckets[key].append(trade)
+
+    bounds = {"train": (start_dt, cut1), "validation": (cut1, cut2), "test": (cut2, end_dt)}
+    out = {}
+    for name, rows in buckets.items():
+        out[name] = performance(rows)
+        out[name]["period"] = {
+            "from": bounds[name][0].isoformat().replace("+00:00", "Z"),
+            "to": bounds[name][1].isoformat().replace("+00:00", "Z"),
+        }
+    return out
 
 
 def build_report(symbol: str, spec: InstrumentSpec, config: BacktestConfig, state: EngineState,
-                 data_meta: dict, provider: SnapshotProvider, elapsed_s: float = 0.0) -> dict:
+                 data_meta: dict, provider: SnapshotProvider, elapsed_s: float = 0.0,
+                 period: tuple | None = None) -> dict:
     trades = state.trades
-    risk_amount = config.start_balance * config.risk_pct / 100.0
     curve = [config.start_balance]
     for trade in trades:
         curve.append(curve[-1] + trade["pnl"])
@@ -599,22 +673,33 @@ def build_report(symbol: str, spec: InstrumentSpec, config: BacktestConfig, stat
         "trades": trades,
         "performance": performance(trades, start_equity=config.start_balance,
                                    risk_pct=config.risk_pct),
-        "segments_60_20_20": split_60_20_20(trades),
+        "segments_60_20_20": split_60_20_20(
+            trades, period[0] if period else None, period[1] if period else None),
         "equity_curve": curve,
+        "money_convention": ("tick_value" if (spec.tick_size > 0 and spec.tick_value > 0)
+                             else "contract_size_fallback"),
         "notes": [
             "SMC confluence is a rule-based heuristic, not a statistical edge.",
+            "Entries fill at the next bar's open, never at the signal candle close.",
             "SL is checked before TP inside a bar (no tick data).",
             "tick_value is used as reported by MT5, even when unusual.",
+            "risk and P&L use the same tick convention as the position sizing.",
             "commission is excluded unless --fees-per-lot is given.",
             "swap is an estimate from symbol_info, not a verified statement.",
             "history depth is limited by the terminal cache.",
             "risk is sized at the configured percent of equity with the real tick size/value.",
+            "the 60/20/20 split is chronological over the dataset period, not a trade count.",
+            "Monte Carlo resamples per-trade returns (pnl / equity before), not R multiples; "
+            "it is not a significance test.",
         ],
     }
     if len(curve) >= 20:
         result["walk_forward"] = walk_forward(curve, window=max(5, len(curve) // 5))
     if trades:
-        result["monte_carlo"] = monte_carlo([t["r_multiple"] for t in trades], n_sims=5000, seed=42)
+        returns = [t["pnl"] / t["equity_before"] for t in trades if t.get("equity_before")]
+        if returns:
+            result["monte_carlo"] = monte_carlo(returns, n_sims=5000, seed=42)
+            result["monte_carlo_basis"] = "per-trade return = pnl / equity_before (not R multiples)"
     return result
 
 
@@ -662,8 +747,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--step", type=int, default=1)
     p.add_argument("--max-steps", type=int, default=0)
     p.add_argument("--fees-per-lot", type=float, default=None)
-    p.add_argument("--category", default="index",
-                   choices=("fx", "index", "commodity", "synthetic", "crypto"))
+    p.add_argument("--category", default="synthetic",
+                   choices=("fx", "index", "commodity", "synthetic", "crypto"),
+                   help="V75 and the other Deriv indices are synthetic (default); use fx for forex")
     p.add_argument("--dry-run", action="store_true", help="count VALID signals, never enter")
     p.add_argument("--run", action="store_true", help="full simulation (otherwise dry-run)")
     p.add_argument("--checkpoint", default=None)
@@ -697,7 +783,8 @@ def main(argv: list[str] | None = None) -> int:
         state = engine.run(state, checkpoint_path=a.checkpoint,
                            checkpoint_every=a.checkpoint_every)
         elapsed = (datetime.now(timezone.utc) - started).total_seconds()
-        report = build_report(symbol, spec, config, state, meta, engine.provider, elapsed)
+        period = (data["M1"][0].timestamp, data["M1"][-1].timestamp) if data.get("M1") else None
+        report = build_report(symbol, spec, config, state, meta, engine.provider, elapsed, period)
     except Exception as exc:  # always valid JSON
         report = {"error": str(exc)}
     text = json.dumps(report, ensure_ascii=False, default=str)

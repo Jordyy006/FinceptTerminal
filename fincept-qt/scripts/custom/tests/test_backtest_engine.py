@@ -12,7 +12,8 @@ sys.path.insert(0, str(ROOT / "backtest"))
 
 from smc_backtest_engine import (  # noqa: E402
     AsOfSeries, BacktestConfig, EngineState, InstrumentSpec, Position, SmcBacktestEngine,
-    build_report, load_checkpoint, load_history, save_checkpoint, split_60_20_20,
+    SnapshotProvider, build_report, load_checkpoint, load_history, save_checkpoint,
+    split_60_20_20,
 )
 from smc import Candle, SwingPoint  # noqa: E402
 from mtf import candle_close_time  # noqa: E402
@@ -188,14 +189,17 @@ def test_volume_is_capped_and_minimum_is_enforced():
     assert engine._volume(2500) == 15.0
     engine._trades_ref = []
     engine._rejections_ref = Counter()
-    position = engine._try_enter(SNAPSHOT, 500)
+    position = engine._try_enter("bullish", 500)
     assert position is not None
     assert position.volume == 15.0
+    # Same tick convention as the sizing (not contract_size).
+    expected_risk = abs(position.entry - position.stop) / 0.01 * 0.0001 * 15.0
+    assert abs(position.risk_money - expected_risk) < 1e-12, (position.risk_money, expected_risk)
 
     strict = _engine(spec=replace(engine.spec, volume_min=100.0))
     strict._trades_ref = []
     strict._rejections_ref = Counter()
-    assert strict._try_enter(SNAPSHOT, 500) is None
+    assert strict._try_enter("bullish", 500) is None
     assert strict._rejections_ref["volume_below_min"] == 1
 
 
@@ -277,14 +281,20 @@ def _trades(n=10):
     return [{"symbol": "V75", "session": "london", "timeframe": "M1", "setup": "smc_mtf",
              "bias": "buy" if i % 2 else "sell", "r_multiple": 1.0 if i % 3 else -1.0,
              "executed": True, "exit_time": f"2026-01-01T{i:02d}:00:00Z",
-             "pnl": 10.0 if i % 3 else -10.0} for i in range(n)]
+             "pnl": 10.0 if i % 3 else -10.0,
+             "equity_before": 10000.0 + i * 10.0} for i in range(n)]
 
 
-def test_split_60_20_20():
-    segments = split_60_20_20(_trades(10))
-    assert segments["train"]["trades"] == 6
-    assert segments["validation"]["trades"] == 2
-    assert segments["test"]["trades"] == 2
+def test_split_60_20_20_is_temporal():
+    trades = _trades(10)
+    # One trade is far outside the others: a trade-count split would still cut 6/2/2.
+    trades[-1]["exit_time"] = "2026-01-05T00:00:00Z"
+    segments = split_60_20_20(trades, start="2026-01-01T00:00:00Z",
+                             end="2026-01-05T00:00:00Z")
+    assert segments["train"]["trades"] == 9
+    assert segments["validation"]["trades"] == 0
+    assert segments["test"]["trades"] == 1
+    assert segments["train"]["period"]["to"].startswith("2026-01-03T09")
 
 
 def test_report_has_monte_carlo_and_walk_forward():
@@ -295,9 +305,49 @@ def test_report_has_monte_carlo_and_walk_forward():
     engine = _engine()
     report = build_report("V75", spec, config, state, {}, engine.provider)
     assert report["monte_carlo"]
+    assert "pnl / equity_before" in report["monte_carlo_basis"]
     assert report["walk_forward"]
     assert report["performance"]["trades"] == 25
     assert any("heuristic" in note for note in report["notes"])
+
+
+def test_snapshot_signature_changes_with_a_new_candle():
+    calls = []
+
+    def counting(by_tf, as_of=None, category=None):
+        calls.append(as_of)
+        return SNAPSHOT
+
+    provider = SnapshotProvider(
+        {"M1": tf_series([100 + i for i in range(20)], "M1"),
+         "M15": tf_series([100 + i for i in range(20)], "M15")},
+        window=50, category="synthetic", confluence_fn=counting)
+    provider.analysis = lambda tf, as_of: {
+        "structure": [], "displacement": [], "order_blocks": [], "fvgs": [],
+        "liquidity": {"swept_high": False, "swept_low": False}}
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    provider.snapshot(base + timedelta(minutes=5))
+    provider.snapshot(base + timedelta(minutes=6))  # new candle, same SMC events
+    assert len(calls) == 2
+
+
+def test_entry_fills_at_the_next_bar_open():
+    engine = _engine()
+    state = engine.run()
+    assert state.trades
+    for trade in state.trades:
+        index = trade["entry_index"]
+        assert trade["entry"] == engine.m1[index].open
+        assert index > 0
+
+
+def test_money_convention_is_recorded():
+    engine = _engine()
+    state = engine.run()
+    assert state.trades
+    assert all(t["money_convention"] == "tick_value" for t in state.trades)
+    fallback = _engine(spec=replace(engine.spec, tick_size=0.0, tick_value=0.0))
+    assert fallback.money_convention() == "contract_size_fallback"
 
 
 if __name__ == "__main__":
