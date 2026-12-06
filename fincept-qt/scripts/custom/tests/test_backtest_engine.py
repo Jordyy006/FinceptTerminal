@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from _harness import ROOT, run
+from _harness import ROOT, run, tf_series
 
 sys.path.insert(0, str(ROOT / "backtest"))
 
@@ -22,19 +22,6 @@ from mtf import candle_close_time  # noqa: E402
 def _bar(open_, high, low, close, ts="2026-01-01T01:00:00Z"):
     return Candle(symbol="V75", timeframe="M1", timestamp=ts, open=open_, high=high,
                   low=low, close=close, volume=1.0)
-
-
-def tf_series(closes, tf, start="2026-01-01T00:00:00Z"):
-    step = {"M1": 1, "M5": 5, "M15": 15, "H1": 60, "H4": 240}[tf]
-    base = datetime.fromisoformat(start.replace("Z", "+00:00"))
-    out = []
-    for i, close in enumerate(closes):
-        open_ = closes[i - 1] if i else close
-        ts = (base + timedelta(minutes=step * i)).isoformat().replace("+00:00", "Z")
-        out.append(Candle(symbol="V75", timeframe=tf, timestamp=ts, open=open_,
-                          high=max(open_, close) + 0.5, low=min(open_, close) - 0.5,
-                          close=close, volume=1.0))
-    return out
 
 
 def _data(n=1000):

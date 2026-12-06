@@ -193,3 +193,35 @@ peut seulement expliquer ou nuancer.
 - La validation MT5 réelle reste bloquée dans cet environnement
   (`IPC initialize failed`) et doit être faite depuis l'application avec le
   terminal connecté.
+
+## 8. P3.2 - Market Context Engine (livré)
+
+Fichiers :
+- `scripts/custom/ai_agents/market_context.py`
+- `scripts/custom/tests/test_market_context.py`
+- sous-commande `context` dans `analyst.py` (donc accessible au bot via l'outil MCP `python`)
+
+Contenu de l'instantané :
+- `as_of` UTC et instrument/catégorie ;
+- par timeframe : biais, rôle, dernier événement, structure, zones actives,
+  interaction de zone, événements, premium/discount, dernière bougie clôturée,
+  timestamp de clôture, âge, drapeau `stale`, bougies non clôturées exclues ;
+- `smc.mtf` : verdict déterministe, contextes/roles, divergences, niveau protégé,
+  invalidation HTF ;
+- `validator` par rôle si un spec est fourni ;
+- `zones.active` et `events` agrégés avec leur timeframe ;
+- `volatility` : ATR(14) par timeframe (moyenne simple, documentée) ;
+- `history_stats` : performance du journal si des entrées sont fournies ;
+- `macro_news` : provenance conservée, `NOT_APPLICABLE` et `use_as_factor=false`
+  pour les indices synthétiques ;
+- `data_quality` : TF manquantes, périmées, avertissements, sources ;
+- `provenance` et `context_hash` stable.
+
+Réutilise `mtf.confluence`, `align_timeframes`, `validator.validate_roles` et
+`performance.performance`.
+
+Tests : 12 (forme, hash, bougies non clôturées, TF manquante, macro synthétique,
+macro FX, journal, rôles validator, ATR, agrégation zones/événements, stabilité
+sans futur, données périmées, rendu borné). Suite complète : **149 tests**.
+Limites : les connecteurs macro/news réels (P3.6) ne sont pas encore branchés ;
+les items sont passés en entrée. Aucun run CI lancé.

@@ -45,6 +45,7 @@ for _sub in (
 from advanced import monte_carlo, walk_forward  # noqa: E402
 from autopsy import autopsy  # noqa: E402
 from journal import JournalEntry, r_multiple, stats  # noqa: E402
+from market_context import build_market_context  # noqa: E402
 from mt5_sync import pair_deals, to_journal  # noqa: E402
 from mtf import analyze_mtf  # noqa: E402
 from orchestrator import run_team  # noqa: E402
@@ -72,6 +73,7 @@ COMMANDS = {
     "journal-query": "read back the durable journal, filtered",
     "journal-performance": "performance of everything stored in the durable journal",
     "scan": "multi-market SMC scan over {symbol: {timeframe: candles}} with filters",
+    "context": "normalized market context for agents (SMC/MTF/validator/zones/news/journal)",
 }
 
 
@@ -271,6 +273,21 @@ def cmd_scan(args) -> dict:
     return scan(data, filters)
 
 
+def cmd_context(args) -> dict:
+    payload = _read_payload(args.data)
+    if not isinstance(payload, dict):
+        raise ValueError("--data must be {timeframe: [candles]}")
+    candles_by_tf = {tf: [candle_from_dict(r) for r in rows] for tf, rows in payload.items()}
+    spec = _read_payload(args.spec) if args.spec else None
+    journal_entries = _read_payload(args.journal) if args.journal else None
+    news = _read_payload(args.news) if args.news else None
+    macro = _read_payload(args.macro) if args.macro else None
+    return build_market_context(
+        args.instrument, candles_by_tf, category=args.category, as_of=args.as_of,
+        spec=spec, journal_entries=journal_entries, news_items=news, macro_items=macro,
+        start_equity=args.start_equity, risk_pct=args.risk_pct)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="analyst",
@@ -390,6 +407,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--data", required=True, help="{symbol: {timeframe: [candles]}} (- for stdin)")
     p.add_argument("--filters", default=None, help="JSON ScanFilters object")
     p.set_defaults(func=cmd_scan)
+
+    p = sub.add_parser("context", help=COMMANDS["context"])
+    p.add_argument("--instrument", default="Volatility 75 Index")
+    p.add_argument("--data", required=True, help="{timeframe: [candles]} (- for stdin)")
+    p.add_argument("--category", default="synthetic",
+                   choices=("fx", "index", "commodity", "synthetic", "crypto"))
+    p.add_argument("--as-of", default=None, help="UTC decision instant (ISO-8601)")
+    p.add_argument("--spec", default=None, help="JSON strategy spec for the validator")
+    p.add_argument("--journal", default=None, help="JSON array of journal entries")
+    p.add_argument("--news", default=None, help="JSON array of news items")
+    p.add_argument("--macro", default=None, help="JSON array of macro items")
+    p.add_argument("--start-equity", type=float, default=None)
+    p.add_argument("--risk-pct", type=float, default=1.0)
+    p.set_defaults(func=cmd_context)
 
     return parser
 

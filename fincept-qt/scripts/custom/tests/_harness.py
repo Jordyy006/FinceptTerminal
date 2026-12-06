@@ -52,6 +52,24 @@ def mk(closes, symbol="EURUSD", timeframe="M5", spread=0.05):
     return candles
 
 
+def tf_series(closes, tf, start="2026-01-01T00:00:00Z", symbol="V75", spread=0.5):
+    """Candles on a timeframe's real grid (M1 every minute, H4 every 4 h...)."""
+    from datetime import datetime, timedelta
+
+    from smc import Candle
+
+    step = {"M1": 1, "M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240}[tf]
+    base = datetime.fromisoformat(start.replace("Z", "+00:00"))
+    out = []
+    for i, close in enumerate(closes):
+        open_ = closes[i - 1] if i else close
+        ts = (base + timedelta(minutes=step * i)).isoformat().replace("+00:00", "Z")
+        out.append(Candle(symbol=symbol, timeframe=tf, timestamp=ts, open=open_,
+                          high=max(open_, close) + spread, low=min(open_, close) - spread,
+                          close=close, volume=1.0))
+    return out
+
+
 def run(namespace) -> int:
     failures = 0
     for name, fn in list(namespace.items()):
