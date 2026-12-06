@@ -1,0 +1,195 @@
+# Phase 3 - Audit et architecture (P3.1)
+
+Date : 2026-12-06. Base : `ca30ce0`.
+Périmètre : audit avant modification, conformément au cahier des charges.
+Aucun composant P3.2-P3.7 n'est développé dans ce document.
+
+## 1. Méthode
+
+Examen du code réel : dépôt `fincept-qt` (C++), `scripts/agents/finagent_core`
+(runtime agents existant), `scripts/custom/ai_agents` (équipe phase 1),
+`integrations/intel.py`, les fournisseurs GDELT/BRVM, `AiChatScreen`,
+`AgentService`, `LlmService`, `ModelRouter`, `ProviderCatalog`, `McpService`,
+`PythonRunner` et le DataHub.
+
+## 2. Ce qui existe déjà et doit être réutilisé
+
+### 2.1 Fournisseurs LLM et clés (ne pas recréer)
+
+| Composant | Ce qu'il fait déjà |
+|---|---|
+| `services/llm/LlmService` | Client multi-fournisseurs (OpenAI-compatible, Anthropic, Gemini, Fincept), streaming SSE, outils, tokens |
+| `services/llm/ProviderCatalog` | Source unique des providers connus : ids, modèles de repli, base URLs, clé requise ou non |
+| `services/llm/ModelRouter` | Résolution « quel modèle répond à quelle feature », profils, harness, fallback |
+| `storage/repositories/LlmProfileRepository` + `SecureStorage` | Clés API stockées chiffrées, jamais dans le code |
+| `screens/settings/LlmConfigSection*` | Configuration des providers et profils |
+
+OpenRouter et Ollama sont déjà des providers de premier ordre. **Aucune seconde
+gestion de clés ou de providers ne sera créée.**
+
+### 2.2 Runtime agents existant
+
+| Composant | Ce qu'il fait déjà |
+|---|---|
+| `services/agents/AgentService` | Construit le payload avec `active_llm` (provider, model_id, clé injectée), lance `finagent_core/main.py` via PythonRunner ou QProcess, streame les résultats, gère l'annulation |
+| `scripts/agents/finagent_core/main.py` | Point d'entrée Python des runs agents |
+| `finagent_core/core_agent.py`, `super_agent.py`, `agent_loader.py` | Boucle agent, chargement des définitions |
+| `finagent_core/persona_registry.py`, `persona_runtime.py` | Profils d'agents déjà structurés |
+| `finagent_core/modules/team_module.py` (`TeamModule`, `TeamBuilder`) | Exécution multi-agents |
+| `finagent_core/modules/output_models.py` | Réponses structurées |
+| `finagent_core/modules/reasoning_module.py`, `guardrails_module.py`, `evaluation_module.py` | Raisonnement, garde-fous, évaluation |
+| `finagent_core/modules/knowledge_module.py`, `memory_module.py`, `compression_module.py` | Mémoire et connaissances |
+| `finagent_core/agentic/budget.py` | Plafond de coût en dollars par run |
+| `finagent_core/agentic/reflector.py` | Critique Reflexion (peut jouer le Red Team LLM) |
+| `finagent_core/agentic/archival_memory.py`, `reflexion_store.py`, `skill_library.py` | Stockage durable **déjà en SQLite FTS5** |
+| `finagent_core/agentic/scheduler.py` | Tâches planifiées |
+| `services/agent_tasks/*` | Runs durables, plans, exécuteurs locaux/cloud, reprise |
+| `screens/agent_config/*` (Agent Studio) | UI de création, inspection et exécution des agents |
+| `screens/ai_chat/*` | Chat IA, outils MCP, sessions |
+| `mcp/*` (`McpService`, `McpManager`, `TerminalMcpBridge`, `PythonScriptTool`) | Outils agents et pont terminal, avec politique de permissions |
+| `python/PythonRunner` | Exécution des scripts avec stdin, timeout, annulation |
+
+### 2.3 Données de marché et moteurs
+
+| Composant | Réutilisation |
+|---|---|
+| DataHub + `Mt5Producer` | Topics `smc:candle/analysis/provisional/mtf/account` |
+| `mt5_provider.py` | Bougies, MTF 5 temporalités, compte, historique de deals |
+| `smc/` (`smc.py`, `mtf.py`, `validator.py`, `overlay.py`, `scanner.py`) | Structure, confluence, verdict déterministe, scanner |
+| `journal/` (`journal.py`, `performance.py`, `store.py`, `mt5_sync.py`) | Journal durable et statistiques |
+| `backtest/smc_backtest_engine.py` | Résultats de backtest vérifiables |
+| `risk/risk.py` | Sizing et limites |
+
+### 2.4 Intelligence globale existante
+
+`integrations/intel.py` agrège déjà GDELT et BRVM ; les providers
+`gdelt_provider.py` et `brvm_provider.py` gèrent l'I/O et les erreurs.
+
+### 2.5 Équipe phase 1
+
+`scripts/custom/ai_agents/orchestrator.py`, `knowledge_base.py`,
+`mcp_bridge.py`, `team.json` : 7 agents qui transmettent le contexte,
+`red_team` qui vérifie 4 champs, une base mémoire en RAM avec recherche
+lexicale. C'est un squelette, pas encore une intelligence de recherche.
+
+## 3. Écarts entre l'existant et la cible
+
+| Chantier | Écart constaté |
+|---|---|
+| P3.1 Agent Engine | Les fonctions agents ne raisonnent pas : elles recopient le contexte. Pas de contrat JSON par agent, pas de sélection de modèle par agent dans notre équipe, pas d'outils autorisés par rôle |
+| P3.2 Market Context | Aucun instantané normalisé commun. Chaque agent recevrait un contexte différent |
+| P3.3 Global Intel | GDELT + BRVM seulement. Pas de FRED, BCEAO, World Bank, ECB, IMF, RSS. Pas de cache/déduplication/provenance normalisés |
+| P3.4 Red Team | Vérifie la présence de champs, pas les contradictions entre arguments et données |
+| P3.5 Knowledge Base | En mémoire, non persistante. Le pattern FTS5 existe déjà dans `finagent_core` mais n'est pas relié à nos recherches |
+| P3.6 Workspace | `AiChatScreen` et Agent Studio existent, mais pas de vue recherche dédiée (agents, arguments, sources, scénarios) |
+| Transversal | Aucun modèle d'évidence/provenance commun aux agents |
+
+## 4. Architecture proposée (réutilisation maximale)
+
+```
+                    C++ (hôte, pas de logique métier)
+  LlmService / ModelRouter / ProviderCatalog      AgentService / PythonRunner
+  AiChatScreen / Agent Studio / DataHub / MCP
+                    |
+                    v  payload JSON (active_llm déjà résolu)
+  Python finagent_core ................. boucle agent, budgets, garde-fous
+  Python custom/ai_agents/
+      market_context.py ..... instantané commun (provenance + timestamp)
+      agent_engine.py ....... contrats d'agent, appels LLM, parsing JSON
+      research_team.py ...... rôles, tours, confrontation Bull/Bear
+      red_team.py ........... contradictions déterministes + critique LLM
+      synthesizer.py ........ rapport final vérifiable
+      knowledge_base.py ..... SQLite FTS5 (pattern existant)
+      intel_hub.py .......... GDELT/BRVM/FRED/BCEAO/WorldBank/ECB/IMF/RSS
+                    |
+                    v
+           datahub topics / SQLite / rapport JSON
+```
+
+Règles structurantes :
+
+1. **Un seul système de providers et de clés** : `LlmService`/`ModelRouter`.
+2. **Un seul runtime agent** : `AgentService` + `finagent_core`, pas un second.
+3. **Un seul instantané de marché** par analyse, partagé par tous les agents.
+4. **Le verdict SMC déterministe est immuable** : les agents reçoivent
+   `VALID/CAUTION/REJECT` comme preuve, ne peuvent pas le modifier, et le
+   rapport affiche séparément « verdict du moteur » et « conclusion de l'IA ».
+5. **Outils en lecture seule** : scripts existants + politique MCP ; aucun
+   `order_send`.
+6. **Aucune probabilité inventée** : le Quant Analyst ne peut citer que des
+   résultats produits par le backtest/journal, avec source et période.
+
+## 5. Contrats JSON proposés
+
+### MarketContext (P3.2)
+```json
+{
+  "as_of": "2026-12-06T10:00:00Z",
+  "instrument": {"symbol": "Volatility 75 Index", "category": "synthetic"},
+  "frames": {"H4": {"last_closed": "...", "age_seconds": 120, "stale": false, "candles": []}},
+  "smc": {"per_timeframe": {}, "mtf": {}, "verdict": "CAUTION"},
+  "zones": {"active": []},
+  "volatility": {"atr_per_timeframe": {}},
+  "history_stats": {"source": "journal", "trades": 0},
+  "macro_news": {"items": [], "not_applicable": true, "reason": "synthetic instrument"},
+  "data_quality": {"missing": [], "stale": [], "sources": []}
+}
+```
+Chaque entrée porte `source`, `timestamp` et, si pertinent, `url`.
+
+### AgentReport (P3.3)
+```json
+{
+  "agent": "smc_analyst",
+  "role": "SMC Analyst",
+  "model": "provider/model",
+  "evidence": [{"claim": "...", "source": "datahub:smc:analysis:EURUSD:M15", "timestamp": "..."}],
+  "findings": [],
+  "scenarios": {"bullish": [], "bearish": []},
+  "invalidations": [],
+  "confidence": "low|medium|high",
+  "insufficient_evidence": false
+}
+```
+
+### DecisionReport (P3.4)
+```json
+{
+  "engine_verdict": "CAUTION",
+  "ai_conclusion": "WAIT" | "NO_SETUP" | "WATCH_OPPORTUNITY",
+  "context_status": "VALID", "setup_status": "CAUTION", "execution_status": "CAUTION",
+  "bull_case": {}, "bear_case": {},
+  "red_team": {"contradictions": [], "unsupported_claims": [], "missing_data": []},
+  "invalidations": [], "sources": [], "limitations": []
+}
+```
+`ai_conclusion` ne peut pas contredire `engine_verdict` sur les règles SMC ; il
+peut seulement expliquer ou nuancer.
+
+## 6. Plan par étapes
+
+| Étape | Livrable | Fichiers |
+|---|---|---|
+| P3.1 | Audit et architecture (ce document) | `AUDIT_PHASE3.md` |
+| P3.2 | Market Context Engine + contrat | `ai_agents/market_context.py`, tests |
+| P3.3 | Agents spécialisés + orchestration | `ai_agents/agent_engine.py`, `research_team.py`, prompts/personas |
+| P3.4 | Red Team + synthétiseur | `ai_agents/red_team.py`, `synthesizer.py`, tests de contradiction |
+| P3.5 | Knowledge Base FTS5 | extension de `knowledge_base.py` + schéma SQLite |
+| P3.6 | Global Market Intelligence | `intel_hub.py`, connecteurs FRED/BCEAO/WorldBank/ECB/IMF/RSS, cache/provenance |
+| P3.7 | Research Workspace | extension d'`AiChatScreen`/Agent Studio, onglet recherche, topics DataHub |
+
+## 7. Décisions et limites connues
+
+- Le modèle par agent sera passé via le bloc `model` du payload existant
+  (`AgentService::build_payload` résout déjà `active_llm`). Pas de nouveau routeur.
+- Le Red Team combinera des contrôles déterministes (contradictions entre
+  rapports et données, affirmations sans source) et une critique LLM via le
+  reflector existant.
+- Pour les instruments synthétiques Deriv, le Macro Analyst doit répondre
+  `NOT_APPLICABLE` : les événements macro ne décrivent pas leur mécanisme.
+- Les embeddings restent optionnels ; FTS5 est déjà le pattern du projet.
+- Aucune validation statistique ne sera annoncée avant la campagne de
+  backtesting ; `VALID` SMC reste une cohérence de règles, pas une rentabilité.
+- La validation MT5 réelle reste bloquée dans cet environnement
+  (`IPC initialize failed`) et doit être faite depuis l'application avec le
+  terminal connecté.
