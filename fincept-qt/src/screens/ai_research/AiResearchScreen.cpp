@@ -12,10 +12,13 @@
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QPointer>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSplitter>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTextBrowser>
@@ -34,6 +37,11 @@ constexpr const char* kResearchAnalyst = "custom/analyst.py";
 const QStringList kTimeframes{QStringLiteral("H4"), QStringLiteral("H1"),
                               QStringLiteral("M15"), QStringLiteral("M5"),
                               QStringLiteral("M1")};
+constexpr int kAgentRetries = 2;
+
+QString short_id(const QString& id) {
+    return id.left(8);
+}
 
 } // namespace
 
@@ -49,7 +57,7 @@ AiResearchScreen::AiResearchScreen(QWidget* parent) : QWidget(parent) {
     connect(&ai_chat::LlmService::instance(), &ai_chat::LlmService::finished_streaming,
             this, [this](const ai_chat::LlmResponse& response) { on_llm_finished(response); });
 
-    request_data();
+    refresh_catalog(false);
     load_history();
 }
 
@@ -60,12 +68,11 @@ void AiResearchScreen::build_ui() {
     auto* bar = new QHBoxLayout;
     bar->addWidget(new QLabel(tr("Instrument"), this));
     instrument_ = new QComboBox(this);
-    instrument_->addItems({"Volatility 75 Index", "EURUSD", "GBPUSD", "USDJPY", "XAUUSD"});
+    instrument_->setMinimumWidth(240);
     bar->addWidget(instrument_);
     bar->addWidget(new QLabel(tr("Category"), this));
     category_ = new QComboBox(this);
     category_->addItems({"auto", "synthetic", "fx", "index", "commodity", "crypto"});
-    category_->setCurrentIndex(0);
     bar->addWidget(category_);
     run_ = new QPushButton(tr("Run research"), this);
     cancel_ = new QPushButton(tr("Cancel"), this);
@@ -73,8 +80,24 @@ void AiResearchScreen::build_ui() {
     bar->addWidget(run_);
     bar->addWidget(cancel_);
     status_ = new QLabel(tr("Idle."), this);
+    status_->setWordWrap(true);
     bar->addWidget(status_, 1);
     root->addLayout(bar);
+
+    auto* bar2 = new QHBoxLayout;
+    symbol_search_ = new QLineEdit(this);
+    symbol_search_->setPlaceholderText(tr("Search an instrument by name or description..."));
+    bar2->addWidget(symbol_search_, 1);
+    symbol_filter_ = new QComboBox(this);
+    symbol_filter_->addItems({"All", "Visible", "Synthetic", "Forex", "Index", "Commodity", "Crypto"});
+    bar2->addWidget(symbol_filter_);
+    auto* refresh_symbols = new QPushButton(tr("Refresh symbols"), this);
+    auto* diagnostics_button = new QPushButton(tr("Diagnostic"), this);
+    llm_label_ = new QLabel(tr("LLM: not configured"), this);
+    bar2->addWidget(refresh_symbols);
+    bar2->addWidget(diagnostics_button);
+    bar2->addWidget(llm_label_);
+    root->addLayout(bar2);
 
     auto* split = new QSplitter(Qt::Horizontal, this);
     auto* left = new QWidget(split);
@@ -88,16 +111,23 @@ void AiResearchScreen::build_ui() {
     auto* right = new QWidget(split);
     auto* right_layout = new QVBoxLayout(right);
     right_layout->setContentsMargins(0, 0, 0, 0);
+    auto* tabs = new QTabWidget(right);
+
     agent_table_ = new QTableWidget(right);
-    agent_table_->setColumnCount(3);
-    agent_table_->setHorizontalHeaderLabels({tr("Agent"), tr("Status"), tr("Chars")});
+    agent_table_->setColumnCount(4);
+    agent_table_->setHorizontalHeaderLabels({tr("Agent"), tr("Status"), tr("Chars"), tr("Attempts")});
     agent_table_->horizontalHeader()->setStretchLastSection(true);
     agent_table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    right_layout->addWidget(agent_table_, 1);
+    tabs->addTab(agent_table_, tr("Agents"));
+
     decision_view_ = new QTextBrowser(right);
+    tabs->addTab(decision_view_, tr("Decision"));
     context_view_ = new QTextBrowser(right);
-    right_layout->addWidget(decision_view_, 2);
-    right_layout->addWidget(context_view_, 1);
+    tabs->addTab(context_view_, tr("Context"));
+    diagnostics_view_ = new QTextBrowser(right);
+    tabs->addTab(diagnostics_view_, tr("Diagnostics"));
+
+    right_layout->addWidget(tabs, 1);
     split->addWidget(right);
     split->setStretchFactor(0, 0);
     split->setStretchFactor(1, 1);
@@ -105,22 +135,43 @@ void AiResearchScreen::build_ui() {
 
     connect(run_, &QPushButton::clicked, this, &AiResearchScreen::start_research);
     connect(cancel_, &QPushButton::clicked, this, &AiResearchScreen::cancel_research);
+    connect(diagnostics_button, &QPushButton::clicked, this, &AiResearchScreen::run_diagnostics);
+    connect(refresh_symbols, &QPushButton::clicked, this, [this] { refresh_catalog(true); });
     connect(history_, &QListWidget::itemClicked, this, &AiResearchScreen::open_session);
-    connect(instrument_, &QComboBox::currentTextChanged, this,
-            [this](const QString&) {
-                // Never keep a category picked for another instrument: "auto"
-                // lets the Python classifier decide (EURUSD is not synthetic).
-                category_->setCurrentIndex(0);
-                request_data();
-            });
+    connect(symbol_search_, &QLineEdit::textChanged, this, [this](const QString&) { apply_catalog(); });
+    connect(symbol_filter_, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this](int) { apply_catalog(); });
+    connect(instrument_, &QComboBox::currentTextChanged, this, [this](const QString&) {
+        // A category chosen for another instrument must not survive.
+        category_->setCurrentIndex(0);
+        const QVariantMap row = instrument_->currentData().toMap();
+        if (!row.isEmpty())
+            set_status(tr("%1 - %2 - %3")
+                           .arg(instrument_->currentText(),
+                                row.value("category").toString(),
+                                row.value("path").toString()));
+        request_data();
+    });
 }
 
 void AiResearchScreen::subscribe_topics() {
-    datahub::DataHub::instance().subscribe_pattern(
-        this, "smc:candle:*", [this](const QString&, const QVariant&) { refresh_market(); });
+    auto& hub = datahub::DataHub::instance();
+    hub.subscribe_pattern(this, "smc:candle:*", [this](const QString&, const QVariant&) { refresh_market(); });
+    hub.subscribe_pattern(this, "mt5:symbols*", [this](const QString&, const QVariant& value) {
+        const QVariantMap payload = value.toMap();
+        catalog_.clear();
+        for (const QVariant& row : payload.value("symbols").toList())
+            catalog_.append(row.toMap());
+        apply_catalog();
+    });
+    hub.subscribe_pattern_errors(this, "mt5:symbols*", [this](const QString&, const QString& error) {
+        set_status(tr("MT5 symbol catalog error: %1").arg(error));
+    });
 }
 
 void AiResearchScreen::request_data() {
+    if (instrument_->currentText().isEmpty())
+        return;
     QStringList topics;
     for (const QString& tf : kTimeframes)
         topics << QStringLiteral("smc:candle:%1:%2").arg(instrument_->currentText(), tf);
@@ -152,6 +203,58 @@ void AiResearchScreen::refresh_market() {
         set_status(tr("Candles loaded - %1").arg(parts.join(QStringLiteral(" "))));
 }
 
+void AiResearchScreen::refresh_catalog(bool manual) {
+    set_status(tr("Loading MT5 instruments..."));
+    datahub::DataHub::instance().request(
+        manual ? QStringLiteral("mt5:symbols:manual") : QStringLiteral("mt5:symbols"), true);
+}
+
+void AiResearchScreen::apply_catalog() {
+    const QString search = symbol_search_->text().trimmed().toLower();
+    const QString filter = symbol_filter_->currentText();
+    const QString previous = instrument_->currentText();
+    {
+        const QSignalBlocker blocker(instrument_);
+        instrument_->clear();
+        for (const QVariantMap& row : catalog_) {
+            const QString name = row.value("name").toString();
+            const QString description = row.value("description").toString();
+            const QString category = row.value("category").toString();
+            if (!search.isEmpty() && !name.toLower().contains(search) &&
+                !description.toLower().contains(search))
+                continue;
+            if (filter == QStringLiteral("Visible") && !row.value("visible").toBool())
+                continue;
+            if (filter == QStringLiteral("Synthetic") && category != QStringLiteral("synthetic"))
+                continue;
+            if (filter == QStringLiteral("Forex") && category != QStringLiteral("fx"))
+                continue;
+            if (filter == QStringLiteral("Index") && category != QStringLiteral("index"))
+                continue;
+            if (filter == QStringLiteral("Commodity") && category != QStringLiteral("commodity"))
+                continue;
+            if (filter == QStringLiteral("Crypto") && category != QStringLiteral("crypto"))
+                continue;
+            instrument_->addItem(name, row);
+        }
+        const int index = instrument_->findText(previous);
+        if (index >= 0)
+            instrument_->setCurrentIndex(index);
+    }
+    if (!catalog_.isEmpty())
+        set_status(tr("%1 instruments shown (%2 in the MT5 catalog)")
+                       .arg(instrument_->count()).arg(catalog_.size()));
+    // Only a real selection change triggers a data request - not every
+    // keystroke in the search box.
+    const QString selected = instrument_->currentText();
+    if (!selected.isEmpty() && selected != previous) {
+        category_->setCurrentIndex(0);
+        request_data();
+    } else if (!selected.isEmpty() && previous.isEmpty()) {
+        request_data();
+    }
+}
+
 QByteArray AiResearchScreen::frames_payload() const {
     QJsonObject frames;
     for (const QString& tf : kTimeframes) {
@@ -163,30 +266,72 @@ QByteArray AiResearchScreen::frames_payload() const {
     return QJsonDocument(frames).toJson(QJsonDocument::Compact);
 }
 
-void AiResearchScreen::start_research() {
-    if (candles_.value(QStringLiteral("M1")).isEmpty() ||
-        candles_.value(QStringLiteral("H4")).isEmpty()) {
-        set_status(tr("Waiting for MT5 candles..."));
+void AiResearchScreen::launch(bool diagnostic_mode) {
+    diagnostic_mode_ = diagnostic_mode;
+    if (diagnostic_mode_) {
+        diagnostic_lines_.clear();
+        diagnostics_view_->clear();
+    }
+
+    if (instrument_->currentText().isEmpty()) {
+        set_status(tr("Select an MT5 instrument first."));
+        return;
+    }
+    if (catalog_.isEmpty()) {
+        diagnostic(QStringLiteral("MT5 symbol catalog"), false, tr("empty"));
+        set_status(tr("MT5 symbol catalog is not available yet."));
+        return;
+    }
+    diagnostic(QStringLiteral("MT5 symbol catalog"), true,
+               QStringLiteral("%1 symbols").arg(catalog_.size()));
+
+    QStringList missing;
+    for (const QString& tf : kTimeframes)
+        if (candles_.value(tf).isEmpty())
+            missing << tf;
+    diagnostic(QStringLiteral("Five timeframes available"), missing.isEmpty(),
+               missing.isEmpty() ? QString() : tr("missing %1").arg(missing.join(QStringLiteral(","))));
+    if (!missing.isEmpty()) {
+        set_status(tr("Waiting for MT5 candles: %1").arg(missing.join(QStringLiteral(","))));
         request_data();
         return;
     }
+    diagnostic(QStringLiteral("Selected symbol"), true, instrument_->currentText());
+
+    auto& llm = ai_chat::LlmService::instance();
+    diagnostic(QStringLiteral("LLM provider configured"), llm.is_configured(),
+               QStringLiteral("%1 / %2").arg(llm.active_provider(), llm.active_model()));
+    llm_label_->setText(llm.is_configured()
+                            ? tr("LLM: %1 / %2").arg(llm.active_provider(), llm.active_model())
+                            : tr("LLM: not configured"));
+    if (!llm.is_configured()) {
+        set_status(tr("No LLM provider configured (Settings > LLM configuration)."));
+        return;
+    }
+
+    cancelled_ = false;
+    agent_retries_ = 0;
+    agent_index_ = 0;
     agent_prompts_ = QJsonArray();
     agent_answers_ = QJsonObject();
-    agent_index_ = 0;
-    agent_retries_ = 0;
-    cancelled_ = false;
     session_id_.clear();
     run_->setEnabled(false);
     cancel_->setEnabled(true);
-    set_status(tr("Building the shared market context..."));
+
     const QByteArray data = frames_payload();
     const QString instrument = instrument_->currentText();
     const QString category = category_->currentText();
+    set_status(tr("Building the shared market context..."));
 
-    call_python(kResearchAnalyst, {"context", "--data", "-", "--instrument", instrument,
-                           "--category", category}, data,
+    call_python(QStringLiteral("market_context"), kResearchAnalyst,
+                {"context", "--data", "-", "--instrument", instrument, "--category", category},
+                data,
                 [this, instrument](const QJsonObject& context) {
                     const QJsonObject info = context.value("instrument").toObject();
+                    diagnostic(QStringLiteral("Market context generated"), true,
+                               context.value("context_hash").toString().left(12));
+                    diagnostic(QStringLiteral("Category resolved"), true,
+                               info.value("category").toString());
                     if (info.value("category_mismatch").toBool()) {
                         set_status(tr("Category mismatch: %1 looks like %2, not %3.")
                                        .arg(info.value("symbol").toString(),
@@ -197,34 +342,55 @@ void AiResearchScreen::start_research() {
                         return;
                     }
                     context_path_ = temp_json(context);
+                    context_view_->setPlainText(
+                        QString::fromUtf8(QJsonDocument(context).toJson(QJsonDocument::Indented)));
                     // The session stores the category the context resolved
                     // (V75 -> synthetic), never the raw "auto" from the combo.
                     const QString resolved_category = info.value("category").toString();
-                    context_view_->setPlainText(
-                        QString::fromUtf8(QJsonDocument(context).toJson(QJsonDocument::Indented)));
-                    call_python(kResearchAnalyst, {"workspace", "--action", "start", "--instrument", instrument,
-                                           "--category", resolved_category,
-                                           "--timeframes", "H4,H1,M15,M5,M1"}, {},
+                    call_python(QStringLiteral("workspace_start"), kResearchAnalyst,
+                                {"workspace", "--action", "start", "--instrument", instrument,
+                                 "--category", resolved_category,
+                                 "--timeframes", "H4,H1,M15,M5,M1"}, {},
                                 [this](const QJsonObject& session) {
                                     session_id_ = session.value("id").toString();
-                                    call_python(kResearchAnalyst, {"research-plan", "--context",
-                                                           QStringLiteral("@") + context_path_}, {},
+                                    diagnostic(QStringLiteral("Workspace session created"), true,
+                                               short_id(session_id_));
+                                    call_python(QStringLiteral("research_plan"), kResearchAnalyst,
+                                                {"research-plan", "--context", QStringLiteral("@") + context_path_},
+                                                {},
                                                 [this](const QJsonObject& plan) {
                                                     agent_prompts_ = plan.value("agents").toArray();
+                                                    const bool ten = agent_prompts_.size() == 10;
+                                                    diagnostic(QStringLiteral("Research plan contains 10 agents"),
+                                                               ten, QString::number(agent_prompts_.size()));
+                                                    if (!ten) {
+                                                        fail_stage(QStringLiteral("research_plan"),
+                                                                   tr("expected 10 agents, got %1")
+                                                                       .arg(agent_prompts_.size()),
+                                                                   true);
+                                                        return;
+                                                    }
                                                     agent_table_->setRowCount(int(agent_prompts_.size()));
                                                     for (int i = 0; i < agent_prompts_.size(); ++i) {
-                                                        const QJsonObject entry =
-                                                            agent_prompts_.at(i).toObject();
+                                                        const QJsonObject entry = agent_prompts_.at(i).toObject();
                                                         agent_table_->setItem(i, 0, new QTableWidgetItem(
                                                             entry.value("agent").toString()));
-                                                        agent_table_->setItem(i, 1, new QTableWidgetItem(
-                                                            tr("pending")));
-                                                        agent_table_->setItem(i, 2, new QTableWidgetItem(
-                                                            QStringLiteral("0")));
+                                                        agent_table_->setItem(i, 1, new QTableWidgetItem(tr("pending")));
+                                                        agent_table_->setItem(i, 2, new QTableWidgetItem(QStringLiteral("0")));
+                                                        agent_table_->setItem(i, 3, new QTableWidgetItem(QStringLiteral("0")));
                                                     }
                                                     start_next_agent();
+                                                },
+                                                [this](const QString& error) {
+                                                    fail_stage(QStringLiteral("research_plan"), error, true);
                                                 });
+                                },
+                                [this](const QString& error) {
+                                    fail_stage(QStringLiteral("workspace_start"), error, false);
                                 });
+                },
+                [this](const QString& error) {
+                    fail_stage(QStringLiteral("market_context"), error, false);
                 });
 }
 
@@ -235,6 +401,9 @@ void AiResearchScreen::start_next_agent() {
     }
     const QJsonObject entry = agent_prompts_.at(agent_index_).toObject();
     current_agent_ = entry.value("agent").toString();
+    if (diagnostic_mode_ && agent_index_ == 0 && agent_retries_ == 0)
+        diagnostic(QStringLiteral("First agent request dispatched"), true, current_agent_);
+
     const QJsonArray messages = entry.value("messages").toArray();
     std::vector<ai_chat::ConversationMessage> history;
     QString user_message;
@@ -252,7 +421,8 @@ void AiResearchScreen::start_next_agent() {
     pending_session_ = QStringLiteral("research-%1").arg(
         QUuid::createUuid().toString(QUuid::WithoutBraces));
     if (agent_table_->item(agent_index_, 1))
-        agent_table_->item(agent_index_, 1)->setText(tr("running"));
+        agent_table_->item(agent_index_, 1)->setText(
+            agent_retries_ ? tr("retry %1").arg(agent_retries_) : tr("running"));
     set_status(tr("Agent %1/%2: %3").arg(agent_index_ + 1).arg(int(agent_prompts_.size())).arg(current_agent_));
 
     ai_chat::LlmService::instance().chat_streaming(
@@ -270,6 +440,20 @@ void AiResearchScreen::on_llm_finished(const ai_chat::LlmResponse& response) {
         return;
     pending_session_.clear();
 
+    if (diagnostic_mode_) {
+        diagnostic(QStringLiteral("First LLM response received"), response.success,
+                   response.success ? tr("%1 chars").arg(reply_buffer_.size())
+                                    : response.error.left(120));
+        diagnostic_mode_ = false;
+        if (!session_id_.isEmpty())
+            call_python(QStringLiteral("workspace_cancel"), kResearchAnalyst,
+                        {"workspace", "--action", "cancel", "--session", session_id_},
+                        {}, nullptr, nullptr);
+        run_->setEnabled(true);
+        cancel_->setEnabled(false);
+        return;
+    }
+
     if (response.cancelled) {
         if (agent_table_->item(agent_index_, 1))
             agent_table_->item(agent_index_, 1)->setText(tr("cancelled"));
@@ -277,13 +461,15 @@ void AiResearchScreen::on_llm_finished(const ai_chat::LlmResponse& response) {
         return;
     }
 
-    if (!response.success && agent_retries_ < 2 && !cancelled_) {
+    if (!response.success && agent_retries_ < kAgentRetries && !cancelled_) {
         ++agent_retries_;
+        if (agent_table_->item(agent_index_, 3))
+            agent_table_->item(agent_index_, 3)->setText(QString::number(agent_retries_));
         if (agent_table_->item(agent_index_, 1))
             agent_table_->item(agent_index_, 1)->setText(tr("retry %1").arg(agent_retries_));
-        set_status(tr("Agent %1 failed (%2) - retry %3/2")
+        set_status(tr("Agent %1 failed (%2) - retry %3/%4")
                        .arg(current_agent_, response.error.left(80))
-                       .arg(agent_retries_));
+                       .arg(agent_retries_).arg(kAgentRetries));
         QTimer::singleShot(1500 * agent_retries_, this, [this] {
             if (!cancelled_)
                 start_next_agent();
@@ -311,23 +497,47 @@ void AiResearchScreen::on_llm_finished(const ai_chat::LlmResponse& response) {
 void AiResearchScreen::evaluate() {
     set_status(tr("Evaluating the team reports..."));
     const QString reports_path = temp_json(agent_answers_);
-    call_python(kResearchAnalyst, {"research-evaluate", "--context", QStringLiteral("@") + context_path_,
-                           "--reports", QStringLiteral("@") + reports_path}, {},
+    call_python(QStringLiteral("research_evaluate"), kResearchAnalyst,
+                {"research-evaluate", "--context", QStringLiteral("@") + context_path_,
+                 "--reports", QStringLiteral("@") + reports_path}, {},
                 [this](const QJsonObject& result) {
                     decision_view_->setPlainText(QString::fromUtf8(
                         QJsonDocument(result.value("decision").toObject())
                             .toJson(QJsonDocument::Indented)));
                     const QString result_path = temp_json(result);
-                    call_python(kResearchAnalyst, {"workspace", "--action", "save", "--session", session_id_,
-                                           "--result", QStringLiteral("@") + result_path}, {},
+                    call_python(QStringLiteral("workspace_save"), kResearchAnalyst,
+                                {"workspace", "--action", "save", "--session", session_id_,
+                                 "--result", QStringLiteral("@") + result_path}, {},
                                 [this](const QJsonObject& saved) {
                                     set_status(tr("Research saved (%1).")
                                                    .arg(saved.value("status").toString()));
                                     run_->setEnabled(true);
                                     cancel_->setEnabled(false);
                                     load_history();
+                                },
+                                [this](const QString& error) {
+                                    fail_stage(QStringLiteral("workspace_save"), error, false);
                                 });
+                },
+                [this](const QString& error) {
+                    fail_stage(QStringLiteral("research_evaluate"), error, true);
                 });
+}
+
+void AiResearchScreen::fail_stage(const QString& stage, const QString& error, bool mark_failed) {
+    set_status(tr("Python error at stage: %1 - %2").arg(stage, error.left(300)));
+    run_->setEnabled(true);
+    cancel_->setEnabled(false);
+    pending_session_.clear();
+    cancelled_ = true;
+    if (mark_failed && !session_id_.isEmpty()) {
+        const QString id = session_id_;
+        session_id_.clear();
+        // Best effort: never recurse into another failure handler.
+        call_python(QStringLiteral("workspace_save_failed"), kResearchAnalyst,
+                    {"workspace", "--action", "save", "--session", id, "--status", "failed"},
+                    {}, nullptr, nullptr);
+    }
 }
 
 void AiResearchScreen::cancel_research() {
@@ -337,13 +547,15 @@ void AiResearchScreen::cancel_research() {
         pending_session_.clear();
     }
     if (!session_id_.isEmpty()) {
-        call_python(kResearchAnalyst, {"workspace", "--action", "cancel", "--session", session_id_}, {},
+        call_python(QStringLiteral("workspace_cancel"), kResearchAnalyst,
+                    {"workspace", "--action", "cancel", "--session", session_id_}, {},
                     [this](const QJsonObject&) {
                         set_status(tr("Research cancelled."));
                         run_->setEnabled(true);
                         cancel_->setEnabled(false);
                         load_history();
-                    });
+                    },
+                    nullptr);
     } else {
         run_->setEnabled(true);
         cancel_->setEnabled(false);
@@ -351,7 +563,8 @@ void AiResearchScreen::cancel_research() {
 }
 
 void AiResearchScreen::load_history() {
-    call_python(kResearchAnalyst, {"workspace", "--action", "list", "--limit", "30"}, {},
+    call_python(QStringLiteral("workspace_list"), kResearchAnalyst,
+                {"workspace", "--action", "list", "--limit", "30"}, {},
                 [this](const QJsonObject& out) {
                     history_->clear();
                     for (const QJsonValue& value : out.value("sessions").toArray()) {
@@ -364,12 +577,14 @@ void AiResearchScreen::load_history() {
                         item->setData(Qt::UserRole, session.value("id").toString());
                         history_->addItem(item);
                     }
-                });
+                },
+                nullptr);
 }
 
 void AiResearchScreen::open_session(QListWidgetItem* item) {
     const QString id = item->data(Qt::UserRole).toString();
-    call_python(kResearchAnalyst, {"workspace", "--action", "get", "--session", id}, {},
+    call_python(QStringLiteral("workspace_get"), kResearchAnalyst,
+                {"workspace", "--action", "get", "--session", id}, {},
                 [this](const QJsonObject& session) {
                     const QJsonValue result = session.value("result");
                     if (result.isObject())
@@ -378,34 +593,58 @@ void AiResearchScreen::open_session(QListWidgetItem* item) {
                     else
                         decision_view_->setPlainText(tr("Session %1: no result yet.")
                                                          .arg(session.value("status").toString()));
-                });
+                },
+                nullptr);
 }
 
-void AiResearchScreen::call_python(const QString& script, const QStringList& args,
-                                   const QByteArray& stdin_data,
-                                   std::function<void(const QJsonObject&)> on_json) {
+void AiResearchScreen::diagnostic(const QString& name, bool ok, const QString& detail) {
+    if (!diagnostic_mode_)
+        return;
+    diagnostic_lines_ << QStringLiteral("%1 %2%3")
+                             .arg(ok ? QStringLiteral("PASS") : QStringLiteral("FAIL"), name,
+                                  detail.isEmpty() ? QString() : QStringLiteral(" - ") + detail);
+    diagnostics_view_->setPlainText(diagnostic_lines_.join(QLatin1Char('\n')));
+}
+
+void AiResearchScreen::call_python(const QString& stage, const QString& script,
+                                   const QStringList& args, const QByteArray& stdin_data,
+                                   std::function<void(const QJsonObject&)> on_json,
+                                   std::function<void(const QString&)> on_error) {
     QPointer<AiResearchScreen> self(this);
     python::PythonRunner::instance().run(
         script, args,
-        [self, on_json](python::PythonResult result) {
+        [self, stage, on_json, on_error](python::PythonResult result) {
             if (!self)
                 return;
             if (!result.success) {
-                self->set_status(tr("Python error: %1").arg(result.error.left(200)));
+                const QString error = result.error.isEmpty() ? result.output.left(400) : result.error;
+                self->set_status(tr("Python error at stage: %1 - %2").arg(stage, error.left(300)));
+                self->diagnostic(QStringLiteral("Python stage ") + stage, false, error.left(160));
+                if (on_error)
+                    on_error(error);
                 return;
             }
             const QJsonDocument doc =
                 QJsonDocument::fromJson(python::extract_json(result.output).toUtf8());
             if (!doc.isObject()) {
-                self->set_status(tr("Invalid JSON: %1").arg(result.output.left(120)));
+                const QString error = QStringLiteral("invalid JSON: ") + result.output.left(200);
+                self->set_status(tr("Python error at stage: %1 - %2").arg(stage, error));
+                self->diagnostic(QStringLiteral("Python stage ") + stage, false, error.left(160));
+                if (on_error)
+                    on_error(error);
                 return;
             }
             const QJsonObject object = doc.object();
             if (object.contains(QStringLiteral("error"))) {
-                self->set_status(object.value(QStringLiteral("error")).toString());
+                const QString error = object.value(QStringLiteral("error")).toString();
+                self->set_status(tr("Python error at stage: %1 - %2").arg(stage, error));
+                self->diagnostic(QStringLiteral("Python stage ") + stage, false, error.left(160));
+                if (on_error)
+                    on_error(error);
                 return;
             }
-            on_json(object);
+            if (on_json)
+                on_json(object);
         },
         {}, stdin_data);
 }

@@ -42,6 +42,11 @@ _JOURNAL_DIR = _CUSTOM_ROOT / "trading_engines" / "journal"
 if str(_JOURNAL_DIR) not in sys.path:
     sys.path.insert(0, str(_JOURNAL_DIR))
 
+_AI_DIR = _CUSTOM_ROOT / "ai_agents"
+if str(_AI_DIR) not in sys.path:
+    sys.path.insert(0, str(_AI_DIR))
+
+from market_context import instrument_category  # noqa: E402
 from mt5_sync import pair_deals, spec_from_symbol_info, to_journal  # noqa: E402
 
 TIMEFRAMES = {
@@ -188,6 +193,56 @@ def fetch_mtf(symbol: str, timeframes: Sequence[str], count: int = 300,
     }
 
 
+def _sg(row, key, default=None):
+    return row.get(key, default) if isinstance(row, dict) else getattr(row, key, default)
+
+
+def _symbol_row(s) -> dict:
+    """Normalized instrument record. Pure, so it is unit-testable without MT5."""
+    name = str(_sg(s, "name", "") or "")
+    description = str(_sg(s, "description", "") or "")
+    return {
+        "name": name,
+        "description": description,
+        "path": str(_sg(s, "path", "") or ""),
+        "visible": bool(_sg(s, "visible", False)),
+        "currency_base": str(_sg(s, "currency_base", "") or ""),
+        "currency_profit": str(_sg(s, "currency_profit", "") or ""),
+        "digits": int(_sg(s, "digits", 0) or 0),
+        "point": float(_sg(s, "point", 0.0) or 0.0),
+        "trade_contract_size": float(_sg(s, "trade_contract_size", 0.0) or 0.0),
+        "trade_tick_size": float(_sg(s, "trade_tick_size", 0.0) or 0.0),
+        "trade_tick_value": float(_sg(s, "trade_tick_value", 0.0) or 0.0),
+        "volume_min": float(_sg(s, "volume_min", 0.0) or 0.0),
+        "volume_max": float(_sg(s, "volume_max", 0.0) or 0.0),
+        "volume_step": float(_sg(s, "volume_step", 0.0) or 0.0),
+        "trade_mode": int(_sg(s, "trade_mode", 0) or 0),
+        # Same classifier as the Market Context Engine: one source of truth.
+        "category": instrument_category(f"{name} {description}"),
+    }
+
+
+def symbols(group: str = "*", visible_only: bool = False) -> dict:
+    """Full MT5 instrument catalog of the connected server (read-only).
+
+    Does NOT call symbol_select(): Market Watch stays untouched.
+    """
+    mt5 = _mt5()
+    if not mt5.initialize():
+        raise RuntimeError(f"initialize failed: {mt5.last_error()}")
+    try:
+        rows = mt5.symbols_get(group=group)
+        if rows is None:
+            raise RuntimeError(f"symbols_get failed: {mt5.last_error()}")
+        catalog = [_symbol_row(s) for s in rows
+                   if not visible_only or bool(_sg(s, "visible", False))]
+        catalog.sort(key=lambda row: row["name"])
+        return {"count": len(catalog), "group": group, "visible_only": visible_only,
+                "as_of": _iso(datetime.now(timezone.utc).timestamp()), "symbols": catalog}
+    finally:
+        mt5.shutdown()
+
+
 def account_info() -> dict:
     mt5 = _mt5()
     if not mt5.initialize():
@@ -238,6 +293,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--as-of", default=None,
                    help="UTC decision instant (ISO-8601); defaults to now")
     p.add_argument("--account", action="store_true")
+    p.add_argument("--symbols", action="store_true", help="list the MT5 instrument catalog")
+    p.add_argument("--group", default="*", help="MT5 symbol group filter for --symbols")
+    p.add_argument("--visible-only", action="store_true",
+                   help="only instruments visible in Market Watch")
     p.add_argument("--history", nargs="?", const=30, type=int, default=None,
                    help="closed MT5 positions as journal entries, N days (default 30)")
     p.add_argument("--history-symbol", default=None)
@@ -247,6 +306,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.history is not None:
             result = history(a.history, a.history_symbol)
+        elif a.symbols:
+            result = symbols(a.group, a.visible_only)
         elif a.account:
             result = account_info()
         elif a.mtf:

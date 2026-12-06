@@ -471,6 +471,62 @@ son exécution nécessite un provider LLM dans le terminal.
 Limites restantes : premier run LLM réel, validation MT5/Weltrade réelle,
 backtest V75 réel.
 
+## 18. P3.9 - MT5 Discovery & AI Workflow Reliability
+
+### 18.1 Catalogue d'instruments MT5
+
+- `mt5_provider._symbol_row()` normalise chaque instrument : nom, description,
+  chemin, visible, devises base/profit, digits, point, contract size, tick
+  size/value, volume min/max/step, trade mode, et **catégorie** calculée par le
+  même classifieur que le Market Context (`instrument_category`).
+- `mt5_provider.symbols(group="*", visible_only=False)` lit le catalogue du
+  serveur connecté. Il **n'appelle jamais `symbol_select()`** : Market Watch
+  reste intact.
+- CLI : `mt5_provider.py --symbols --group ... --visible-only`.
+- `Mt5Producer` possède le topic `mt5:symbols` avec un cache de 60 s ;
+  `mt5:symbols:manual` (bouton Refresh) contourne ce cache.
+- `AiResearchScreen` n'a plus de liste codée en dur : chargement du catalogue,
+  recherche par nom/description, filtres All / Visible / Synthetic / Forex /
+  Index / Commodity / Crypto, restauration exacte du nom MT5, état de chargement
+  et message d'erreur. `symbol_select()` est fait par le producteur uniquement
+  quand l'instrument sélectionné est interrogé.
+
+### 18.2 Fiabilité du workflow
+
+- Chaque appel Python porte un stage :
+  `market_context`, `workspace_start`, `research_plan`, `llm_agent`,
+  `research_evaluate`, `workspace_save`, `workspace_cancel`.
+- `call_python()` accepte un callback d'échec : le message affiche le stage exact
+  et l'erreur, et `fail_stage()` réactive Run, désactive Cancel, nettoie la
+  session en attente et marque la session `failed` quand elle existe (sauf pour
+  l'échec de sauvegarde, qui évite la récursion).
+- `LlmService::is_configured()` est vérifié avant le lancement ; le provider et
+  le modèle actifs sont affichés.
+- Le plan doit contenir exactement 10 agents, sinon la session est marquée en
+  échec.
+- Les retries par agent, la corrélation `origin_session_id` et l'isolation des
+  erreurs d'un agent sont conservés.
+
+### 18.3 Diagnostic intégré
+
+Un bouton `Diagnostic` exécute la même chaîne et consigne :
+MT5 symbol catalog, selected symbol, five timeframes available, LLM provider
+configured, market context generated, category resolved, workspace session
+created, research plan contains 10 agents, first agent request dispatched,
+first LLM response received. Un échec de chaque famille (MT5, Python, session,
+routage LLM, fournisseur LLM) apparaît à son stage.
+
+### 18.4 Tests et limites
+
+- Nouveau test `test_symbol_row_normalization` (`mt5_provider`), FX et synthetic.
+- Suite complète : **202 tests** Python verts.
+- Les 32 fichiers Python du build `ci-47620782623` ont été synchronisés depuis
+  le dépôt, mais son `FinceptTerminal.exe` est figé : le C++ de P3.9 n'y est pas.
+  Il faut un nouveau build Windows pour bénéficier de l'écran mis à jour.
+- Aucun run CI lancé sur ce commit, à la demande.
+- Le catalogue MT5 réel, le diagnostic et le premier run LLM n'ont pas pu être
+  exécutés ici (`IPC initialize failed`, aucun provider LLM local).
+
 ### 16.2 Architecture AgentService / LlmService - décision documentée
 
 L'écran appelle `LlmService::chat_streaming` agent par agent au lieu de passer

@@ -120,5 +120,25 @@ def test_forming_bar_is_never_closed():
     assert last is forming
 
 
+def test_symbol_row_normalization():
+    from mt5_provider import _symbol_row
+
+    row = _symbol_row({
+        "name": "EURUSD", "description": "Euro vs US Dollar", "path": "Forex/Major",
+        "visible": True, "currency_base": "EUR", "currency_profit": "USD", "digits": 5,
+        "point": 0.00001, "trade_contract_size": 100000.0, "trade_tick_size": 0.00001,
+        "trade_tick_value": 1.0, "volume_min": 0.01, "volume_max": 500.0,
+        "volume_step": 0.01, "trade_mode": 4})
+    assert row["name"] == "EURUSD"
+    assert row["category"] == "fx"
+    assert row["visible"] is True
+    assert row["trade_tick_value"] == 1.0
+    assert row["digits"] == 5
+
+    synthetic = _symbol_row({"name": "Volatility 75 Index", "description": "Synthetic index"})
+    assert synthetic["category"] == "synthetic"
+    assert synthetic["visible"] is False
+
+
 if __name__ == "__main__":
     sys.exit(run(globals()))

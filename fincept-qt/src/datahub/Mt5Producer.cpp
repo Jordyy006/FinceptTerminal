@@ -42,7 +42,8 @@ QJsonObject parse_result(const python::PythonResult& r, QString* error) {
 Mt5Producer::Mt5Producer(QObject* parent) : QObject(parent) {}
 
 QStringList Mt5Producer::topic_patterns() const {
-    return {"smc:candle:*", "smc:analysis:*", "smc:provisional:*", "smc:mtf:*", "smc:account:*"};
+    return {"smc:candle:*", "smc:analysis:*", "smc:provisional:*", "smc:mtf:*", "smc:account:*",
+            "mt5:symbols*"};
 }
 
 void Mt5Producer::refresh(const QStringList& topics) {
@@ -50,6 +51,11 @@ void Mt5Producer::refresh(const QStringList& topics) {
     QSet<QString> mtf_symbols;
 
     for (const QString& topic : topics) {
+        if (topic.startsWith("mt5:symbols")) {
+            // The :manual suffix is the UI's Refresh button: bypass the cache.
+            fetch_symbols(topic.endsWith(QStringLiteral(":manual")));
+            continue;
+        }
         if (topic.startsWith("smc:candle:") || topic.startsWith("smc:analysis:")) {
             const QStringList parts = topic.split(QLatin1Char(':'));
             if (parts.size() != 4 || parts.at(2).isEmpty() || parts.at(3).isEmpty())
@@ -157,6 +163,28 @@ void Mt5Producer::fetch_account(const QString& account_id) {
 
 void Mt5Producer::fail(const QString& topic, const QString& error) {
     DataHub::instance().publish_error(topic, error);
+}
+
+void Mt5Producer::fetch_symbols(bool force) {
+    constexpr int kCacheSeconds = 60;
+    if (!force && !symbols_cache_.isEmpty() && symbols_fetched_at_.isValid() &&
+        symbols_fetched_at_.secsTo(QDateTime::currentDateTimeUtc()) < kCacheSeconds) {
+        DataHub::instance().publish(QStringLiteral("mt5:symbols"), symbols_cache_);
+        return;
+    }
+    python::PythonRunner::instance().run(
+        kMt5Script, {"--symbols", "--group", "*"},
+        [this](python::PythonResult r) {
+            QString error;
+            const QJsonObject obj = parse_result(r, &error);
+            if (!error.isEmpty()) {
+                fail(QStringLiteral("mt5:symbols"), error);
+                return;
+            }
+            symbols_cache_ = obj.toVariantMap();
+            symbols_fetched_at_ = QDateTime::currentDateTimeUtc();
+            DataHub::instance().publish(QStringLiteral("mt5:symbols"), symbols_cache_);
+        });
 }
 
 } // namespace fincept::datahub
