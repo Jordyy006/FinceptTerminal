@@ -258,3 +258,80 @@ Suite complète : **169 tests**.
 Limites : l'exécution LLM réelle dépend de l'hôte ; aucun appel modèle n'a été
 fait ici. Les connecteurs de marché réels (P3.6) et le workspace (P3.7) restent à
 développer. Aucun run CI lancé.
+
+## 10. P3.4 - Red Team contradictoire (livré)
+
+`agent_engine.cross_examine(context, reports)` dépasse la vérification de champs :
+
+- le Bear doit réellement produire des objections face au Bull ;
+- une divergence Bull/Bear sur une même temporalité sans arbitrage
+  (correction, invalidation, rejet) est signalée ;
+- confiance `high` avec au plus une preuve = surconfiance ;
+- un scénario sans aucune invalidation est signalé ;
+- une objection du Red Team qui ne nomme ni agent ni source est non attribuable.
+
+Le résultat est fusionné dans `run_research().red_team` et exposé dans
+`cross_examination`. Tests : 2 dans `test_research_team.py` (22 au total).
+
+## 11. P3.5 - Knowledge Base persistante (livré)
+
+`ai_agents/knowledge_base.py` réécrit sur SQLite + FTS5 (repli LIKE si le build
+SQLite n'a pas FTS5) :
+
+- entrées trades, setups, recherches, leçons, backtests ;
+- provenance (`source`, `timestamp`, `metadata`, payload d'origine) ;
+- déduplication par hash de contenu ;
+- recherche classée `bm25` avec extrait ;
+- imports `import_journal`, `add_research_report`, `add_lesson`, `add_backtest` ;
+- API historique `add(dict)` / `query(text)` conservée.
+
+CLI : `analyst kb-import`, `analyst kb-query`. Tests : 7 (`test_knowledge_base.py`).
+
+## 12. P3.6 - Global Market Intelligence (livré, connecteurs testés hors ligne)
+
+`ai_agents/intel_hub.py` :
+
+| Source | Implémentation | Clé |
+|---|---|---|
+| GDELT | réutilise `gdelt_provider.search` | aucune |
+| BRVM | réutilise `brvm_provider.equities` | aucune |
+| FRED | API JSON officielle | `FRED_API_KEY` (gratuite, jamais codée) |
+| World Bank | API JSON | aucune |
+| ECB | SDMX CSV | aucune |
+| IMF | SDMX CompactData JSON | aucune |
+| BCEAO | RSS officiel | aucune |
+| RSS | flux d'annonces génériques | aucune |
+
+Cache JSON avec TTL, déduplication par hash, provenance complète, isolation
+des erreurs par source, et pertinence par instrument. Pour un indice synthétique,
+`relevance()` renvoie `applicable=false` et `market_context()` expose
+`not_applicable=true`, `use_as_factor=false` : aucune causalité macro inventée.
+
+CLI : `analyst intel --requests ...`. Tests : 9 (`test_intel_hub.py`) avec HTTP
+injecté ; aucun appel réseau réel n'a été fait dans cette session, et FRED n'a
+pas de clé ici.
+
+## 13. P3.7 - AI Research Workspace (partiel)
+
+Livré côté données :
+
+- `ai_agents/research_workspace.py` : sessions SQLite (id, instrument,
+  catégorie, timeframes, `as_of`, hash de contexte, statut, parent, résultat,
+  erreur) avec `start`, `save`, `cancel`, `rerun`, `list`, `get` ;
+- CLI `analyst workspace --action start|save|list|get|cancel|rerun` ;
+- 5 tests (`test_workspace.py`).
+
+Non livré : l'écran visuel dédié. Décision d'architecture : ne pas construire un
+second chatbot. Les commandes `research-plan` / `research-validate` sont déjà
+accessibles depuis l'AI Chat via l'outil MCP `python`, et les sessions sont
+persistées. Un onglet recherche dédié dans l'UI existante reste la dernière
+étape d'intégration.
+
+## 14. État des tests
+
+`192 tests` verts sur 15 suites. Aucun run CI lancé pour ces commits ; le dernier
+run Windows vert connu est `47620782623` sur `3358031`.
+
+Limites conservées : validation MT5 réelle toujours bloquée dans cet
+environnement (`IPC initialize failed`), aucun appel LLM réel, aucun appel
+réseau réel pour P3.6.

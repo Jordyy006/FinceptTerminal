@@ -46,6 +46,8 @@ from advanced import monte_carlo, walk_forward  # noqa: E402
 from agent_engine import deterministic_red_team, synthesize, validate_report  # noqa: E402
 from autopsy import autopsy  # noqa: E402
 from journal import JournalEntry, r_multiple, stats  # noqa: E402
+from intel_hub import IntelHub  # noqa: E402
+from knowledge_base import KnowledgeBase  # noqa: E402
 from market_context import build_market_context  # noqa: E402
 from mt5_sync import pair_deals, to_journal  # noqa: E402
 from mtf import analyze_mtf  # noqa: E402
@@ -54,6 +56,7 @@ from overlay import build_overlay, provisional_overlay  # noqa: E402
 from performance import performance  # noqa: E402
 from replay import candle_from_dict, session_from_payload  # noqa: E402
 from research_team import plan_research, team_config  # noqa: E402
+from research_workspace import ResearchWorkspace  # noqa: E402
 from risk import RiskLimits, check_limits, size_position  # noqa: E402
 from scanner import ScanFilters, scan  # noqa: E402
 from store import JournalStore  # noqa: E402
@@ -78,6 +81,10 @@ COMMANDS = {
     "context": "normalized market context for agents (SMC/MTF/validator/zones/news/journal)",
     "research-plan": "prompts per research agent + team config, no model call",
     "research-validate": "validate one agent report against the context and run the deterministic Red Team",
+    "workspace": "research sessions: start, save, list, get, cancel, rerun",
+    "kb-import": "persist journal entries in the FTS5 knowledge base",
+    "kb-query": "ranked full-text search over the knowledge base",
+    "intel": "collect global intelligence (GDELT/BRVM/FRED/WorldBank/ECB/IMF/RSS) with cache and provenance",
 }
 
 
@@ -314,6 +321,50 @@ def cmd_research_validate(args) -> dict:
             "decision": synthesize(context, reports, red_team)}
 
 
+def cmd_workspace(args) -> dict:
+    with ResearchWorkspace(args.db) as ws:
+        if args.action == "start":
+            timeframes = [t.strip() for t in (args.timeframes or "").split(",") if t.strip()]
+            return ws.start(args.instrument, args.category, timeframes, args.as_of or "")
+        if args.action == "save":
+            result = _read_payload(args.result) if args.result else None
+            return ws.save(args.session, result=result, status=args.status) or {"error": "session not found"}
+        if args.action == "list":
+            return {"sessions": ws.list(limit=args.limit), "db": ws.path}
+        if args.action == "get":
+            return ws.get(args.session) or {"error": "session not found"}
+        if args.action == "cancel":
+            return ws.cancel(args.session) or {"error": "session not found"}
+        if args.action == "rerun":
+            return ws.rerun(args.session) or {"error": "session not found"}
+    raise ValueError(f"unknown workspace action {args.action}")
+
+
+def cmd_kb_import(args) -> dict:
+    rows = _read_payload(args.trades)
+    if not isinstance(rows, list):
+        raise ValueError("--trades must be a JSON array")
+    with KnowledgeBase(args.db) as kb:
+        imported = kb.import_journal(rows)
+        return {"imported": imported, "db": kb.path, "stats": kb.stats()}
+
+
+def cmd_kb_query(args) -> dict:
+    with KnowledgeBase(args.db) as kb:
+        results = kb.query(args.text, top=args.limit, kind=args.kind)
+        return {"count": len(results), "results": results, "db": kb.path, "stats": kb.stats()}
+
+
+def cmd_intel(args) -> dict:
+    requests = _read_payload(args.requests) if args.requests else []
+    if not isinstance(requests, list):
+        raise ValueError("--requests must be a JSON array of {source, params}")
+    hub = IntelHub(cache_path=args.cache)
+    collection = hub.collect(requests)
+    return {"collection": collection,
+            "context": hub.market_context(collection, args.instrument, args.category)}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="analyst",
@@ -462,6 +513,43 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--agent", required=True)
     p.add_argument("--report", required=True, help="JSON agent report (- for stdin)")
     p.set_defaults(func=cmd_research_validate)
+
+    p = sub.add_parser("workspace", help=COMMANDS["workspace"])
+    p.add_argument("--action", required=True,
+                   choices=("start", "save", "list", "get", "cancel", "rerun"))
+    p.add_argument("--db", default=None)
+    p.add_argument("--session", default=None)
+    p.add_argument("--result", default=None, help="JSON result for the save action")
+    p.add_argument("--status", default="completed",
+                   choices=("pending", "running", "completed", "cancelled", "failed"))
+    p.add_argument("--instrument", default="Volatility 75 Index")
+    p.add_argument("--category", default="synthetic",
+                   choices=("fx", "index", "commodity", "synthetic", "crypto"))
+    p.add_argument("--timeframes", default="H4,H1,M15,M5,M1")
+    p.add_argument("--as-of", default=None)
+    p.add_argument("--limit", type=int, default=20)
+    p.set_defaults(func=cmd_workspace)
+
+    p = sub.add_parser("kb-import", help=COMMANDS["kb-import"])
+    p.add_argument("--trades", required=True, help="JSON array of journal entries (- for stdin)")
+    p.add_argument("--db", default=None)
+    p.set_defaults(func=cmd_kb_import)
+
+    p = sub.add_parser("kb-query", help=COMMANDS["kb-query"])
+    p.add_argument("--text", required=True)
+    p.add_argument("--db", default=None)
+    p.add_argument("--kind", default=None)
+    p.add_argument("--limit", type=int, default=5)
+    p.set_defaults(func=cmd_kb_query)
+
+    p = sub.add_parser("intel", help=COMMANDS["intel"])
+    p.add_argument("--requests", required=True,
+                   help="JSON array of {source, params} (- for stdin)")
+    p.add_argument("--cache", default=None)
+    p.add_argument("--instrument", default="Volatility 75 Index")
+    p.add_argument("--category", default="synthetic",
+                   choices=("fx", "index", "commodity", "synthetic", "crypto"))
+    p.set_defaults(func=cmd_intel)
 
     return parser
 

@@ -5,7 +5,7 @@ import sys
 
 from _harness import run
 
-from agent_engine import (AGENT_SPECS, ROLES, agent_prompt, context_slice,
+from agent_engine import (AGENT_SPECS, ROLES, agent_prompt, context_slice, cross_examine,
                           deterministic_red_team, synthesize, validate_report)
 from research_team import (ResearchConfig, plan_research, run_research, team_config)
 
@@ -259,6 +259,26 @@ def test_team_config_has_no_secret():
     assert len(config["members"]) == 10
     assert "api_key" not in text and "sk-" not in text
     assert config["members"][1]["model"] == "openai/gpt-test"
+
+
+def test_cross_examination_flags_overconfidence_unaddressed_and_unattributed():
+    reports = {
+        "bull_researcher": {"payload": report("bull_researcher", findings=["H4 bullish setup"],
+                                               confidence="high")},
+        "bear_researcher": {"payload": report("bear_researcher", findings=[])},
+        "red_team": {"payload": report("red_team", findings=["I disagree"])},
+    }
+    kinds = {f["kind"] for f in cross_examine(ctx(), reports)["findings"]}
+    assert {"unaddressed", "overconfidence", "unsupported_claim"} <= kinds
+
+
+def test_cross_examination_arbitrates_timeframe_disagreement():
+    reports = {
+        "bull_researcher": {"payload": report("bull_researcher", findings=["H4 bullish continuation"])},
+        "bear_researcher": {"payload": report("bear_researcher", findings=["H4 bearish reversal"])},
+    }
+    findings = cross_examine(ctx(), reports)["findings"]
+    assert any(f["kind"] == "contradiction" and "H4" in f["detail"] for f in findings)
 
 
 if __name__ == "__main__":

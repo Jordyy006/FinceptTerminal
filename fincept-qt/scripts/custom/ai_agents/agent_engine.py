@@ -267,6 +267,55 @@ def deterministic_red_team(context: dict, reports: dict) -> list[dict]:
     return findings
 
 
+def cross_examine(context: dict, reports: dict) -> dict:
+    """Structured Bull/Bear audit beyond field presence (P3.4)."""
+    findings: list[dict] = []
+    checked: list[str] = []
+
+    def payload(name: str) -> dict:
+        return (reports.get(name) or {}).get("payload") or {}
+
+    bull, bear = payload("bull_researcher"), payload("bear_researcher")
+
+    checked.append("bear addresses the bull case")
+    if bull.get("findings") and not bear.get("findings"):
+        findings.append({"agent": "red_team", "kind": "unaddressed",
+                         "detail": "bear_researcher produced no finding against the bull case"})
+
+    checked.append("per-timeframe bull/bear arbitration")
+    for tf in ("H4", "H1", "M15", "M5", "M1"):
+        bull_tf = [f for f in bull.get("findings") or [] if tf in f]
+        bear_tf = [f for f in bear.get("findings") or [] if tf in f]
+        text = " ".join(bull_tf + bear_tf).lower()
+        if bull_tf and bear_tf and "bull" in text and "bear" in text and \
+                not any(word in text for word in ("correction", "invalidat", "reject", "caution")):
+            findings.append({"agent": "red_team", "kind": "contradiction",
+                             "detail": f"{tf}: bull and bear disagree without arbitration"})
+
+    checked.append("confidence versus evidence")
+    for name, entry in reports.items():
+        row = entry.get("payload") or {}
+        evidence = [e for e in row.get("evidence") or [] if isinstance(e, dict)]
+        if row.get("confidence") == "high" and len(evidence) <= 1:
+            findings.append({"agent": name, "kind": "overconfidence",
+                             "detail": "high confidence with at most one evidence entry"})
+        scenarios = row.get("scenarios") or {}
+        if isinstance(scenarios, dict) and any(scenarios.get(k) for k in ("bullish", "bearish")) \
+                and not row.get("invalidations"):
+            findings.append({"agent": name, "kind": "unsupported_claim",
+                             "detail": "scenario without any invalidation"})
+
+    checked.append("red-team objections are attributable")
+    for objection in payload("red_team").get("findings") or []:
+        text = str(objection)
+        if not any(name in text for name in reports) and ":" not in text:
+            findings.append({"agent": "red_team", "kind": "unsupported_claim",
+                             "detail": f"objection is not attributable: {text[:80]}"})
+
+    return {"findings": findings, "checked": checked,
+            "summary": {"findings": len(findings), "checked": len(checked)}}
+
+
 def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> dict:
     """Final DecisionReport. The engine verdict is copied, never recomputed."""
     mtf = (context or {}).get("smc", {}).get("mtf", {}) or {}

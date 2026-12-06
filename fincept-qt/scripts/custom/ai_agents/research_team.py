@@ -20,8 +20,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from agent_engine import (AGENT_SPECS, ROLES, agent_prompt, deterministic_red_team,
-                          synthesize, validate_report)
+from agent_engine import (AGENT_SPECS, ROLES, agent_prompt, cross_examine,
+                          deterministic_red_team, synthesize, validate_report)
 
 ANALYSIS_AGENTS = ("market_context", "smc_analyst", "quant_analyst", "macro_analyst", "news_analyst")
 DEBATE_AGENTS = ("bull_researcher", "bear_researcher")
@@ -144,7 +144,8 @@ def run_research(context: dict, llm_fn, config: ResearchConfig | None = None,
     for agent in SYNTHESIS_AGENTS:
         call(agent, reports)
 
-    red_team_findings = deterministic_red_team(context, reports)
+    cross = cross_examine(context, reports)
+    red_team_findings = deterministic_red_team(context, reports) + cross["findings"]
     decision = synthesize(context, reports, red_team_findings)
     return {
         "context_hash": context.get("context_hash"),
@@ -152,6 +153,7 @@ def run_research(context: dict, llm_fn, config: ResearchConfig | None = None,
         "agent_order": list(ROLES),
         "reports": reports,
         "red_team": red_team_findings,
+        "cross_examination": cross,
         "decision": decision,
         "transcript": transcript,
         "budget": budget,
