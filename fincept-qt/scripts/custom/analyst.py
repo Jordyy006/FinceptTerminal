@@ -43,6 +43,7 @@ for _sub in (
         sys.path.insert(0, _p)
 
 from advanced import monte_carlo, walk_forward  # noqa: E402
+from agent_engine import deterministic_red_team, synthesize, validate_report  # noqa: E402
 from autopsy import autopsy  # noqa: E402
 from journal import JournalEntry, r_multiple, stats  # noqa: E402
 from market_context import build_market_context  # noqa: E402
@@ -52,6 +53,7 @@ from orchestrator import run_team  # noqa: E402
 from overlay import build_overlay, provisional_overlay  # noqa: E402
 from performance import performance  # noqa: E402
 from replay import candle_from_dict, session_from_payload  # noqa: E402
+from research_team import plan_research, team_config  # noqa: E402
 from risk import RiskLimits, check_limits, size_position  # noqa: E402
 from scanner import ScanFilters, scan  # noqa: E402
 from store import JournalStore  # noqa: E402
@@ -74,6 +76,8 @@ COMMANDS = {
     "journal-performance": "performance of everything stored in the durable journal",
     "scan": "multi-market SMC scan over {symbol: {timeframe: candles}} with filters",
     "context": "normalized market context for agents (SMC/MTF/validator/zones/news/journal)",
+    "research-plan": "prompts per research agent + team config, no model call",
+    "research-validate": "validate one agent report against the context and run the deterministic Red Team",
 }
 
 
@@ -274,6 +278,10 @@ def cmd_scan(args) -> dict:
 
 
 def cmd_context(args) -> dict:
+    return _context_from_args(args)
+
+
+def _context_from_args(args) -> dict:
     payload = _read_payload(args.data)
     if not isinstance(payload, dict):
         raise ValueError("--data must be {timeframe: [candles]}")
@@ -286,6 +294,24 @@ def cmd_context(args) -> dict:
         args.instrument, candles_by_tf, category=args.category, as_of=args.as_of,
         spec=spec, journal_entries=journal_entries, news_items=news, macro_items=macro,
         start_equity=args.start_equity, risk_pct=args.risk_pct)
+
+
+def cmd_research_plan(args) -> dict:
+    context = _context_from_args(args)
+    agents = [a.strip() for a in args.agents.split(",") if a.strip()] if args.agents else None
+    plan = plan_research(context, agents=agents, max_chars=args.max_chars)
+    plan["team_config"] = team_config()
+    return plan
+
+
+def cmd_research_validate(args) -> dict:
+    context = _context_from_args(args)
+    payload = _read_payload(args.report)
+    validation = validate_report(payload, args.agent, context)
+    reports = {args.agent: {"payload": payload, "validation": validation}}
+    red_team = deterministic_red_team(context, reports)
+    return {"validation": validation, "red_team": red_team,
+            "decision": synthesize(context, reports, red_team)}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -408,19 +434,34 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--filters", default=None, help="JSON ScanFilters object")
     p.set_defaults(func=cmd_scan)
 
+    def add_context_args(sp):
+        sp.add_argument("--instrument", default="Volatility 75 Index")
+        sp.add_argument("--data", required=True, help="{timeframe: [candles]} (- for stdin)")
+        sp.add_argument("--category", default="synthetic",
+                        choices=("fx", "index", "commodity", "synthetic", "crypto"))
+        sp.add_argument("--as-of", default=None, help="UTC decision instant (ISO-8601)")
+        sp.add_argument("--spec", default=None, help="JSON strategy spec for the validator")
+        sp.add_argument("--journal", default=None, help="JSON array of journal entries")
+        sp.add_argument("--news", default=None, help="JSON array of news items")
+        sp.add_argument("--macro", default=None, help="JSON array of macro items")
+        sp.add_argument("--start-equity", type=float, default=None)
+        sp.add_argument("--risk-pct", type=float, default=1.0)
+
     p = sub.add_parser("context", help=COMMANDS["context"])
-    p.add_argument("--instrument", default="Volatility 75 Index")
-    p.add_argument("--data", required=True, help="{timeframe: [candles]} (- for stdin)")
-    p.add_argument("--category", default="synthetic",
-                   choices=("fx", "index", "commodity", "synthetic", "crypto"))
-    p.add_argument("--as-of", default=None, help="UTC decision instant (ISO-8601)")
-    p.add_argument("--spec", default=None, help="JSON strategy spec for the validator")
-    p.add_argument("--journal", default=None, help="JSON array of journal entries")
-    p.add_argument("--news", default=None, help="JSON array of news items")
-    p.add_argument("--macro", default=None, help="JSON array of macro items")
-    p.add_argument("--start-equity", type=float, default=None)
-    p.add_argument("--risk-pct", type=float, default=1.0)
+    add_context_args(p)
     p.set_defaults(func=cmd_context)
+
+    p = sub.add_parser("research-plan", help=COMMANDS["research-plan"])
+    add_context_args(p)
+    p.add_argument("--agents", default=None, help="comma-separated agent ids")
+    p.add_argument("--max-chars", type=int, default=6000)
+    p.set_defaults(func=cmd_research_plan)
+
+    p = sub.add_parser("research-validate", help=COMMANDS["research-validate"])
+    add_context_args(p)
+    p.add_argument("--agent", required=True)
+    p.add_argument("--report", required=True, help="JSON agent report (- for stdin)")
+    p.set_defaults(func=cmd_research_validate)
 
     return parser
 

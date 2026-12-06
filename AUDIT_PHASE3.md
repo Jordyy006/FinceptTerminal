@@ -225,3 +225,36 @@ macro FX, journal, rôles validator, ATR, agrégation zones/événements, stabil
 sans futur, données périmées, rendu borné). Suite complète : **149 tests**.
 Limites : les connecteurs macro/news réels (P3.6) ne sont pas encore branchés ;
 les items sont passés en entrée. Aucun run CI lancé.
+
+## 9. P3.3 - Agents spécialisés et orchestration (livré)
+
+Fichiers :
+- `scripts/custom/ai_agents/agent_engine.py`
+- `scripts/custom/ai_agents/research_team.py`
+- `scripts/custom/tests/test_research_team.py`
+- sous-commandes `research-plan` et `research-validate` dans `analyst.py`
+
+Décisions :
+- **Aucun second système LLM** : `llm_fn(agent_id, messages)` est injecté par
+  l'hôte. En production, c'est la route existante `AgentService`/`LlmService`
+  (`ModelRouter` + `ProviderCatalog`) ; en test, une fonction scriptée.
+- Dix rôles avec instructions, règles, données autorisées et contrat JSON.
+- Chaque agent ne reçoit que les sections listées dans `allowed_data`.
+- Le Quant Analyst ne peut citer une statistique absente de `history_stats`.
+- Le Macro Analyst doit répondre `NOT_APPLICABLE` pour un indice synthétique.
+- Le Red Team déterministe cherche les contradictions avec le snapshot, les
+  affirmations non sourcées, les données manquantes citées et les facteurs macro
+  appliqués aux synthétiques.
+- Le synthétiseur copie le verdict du moteur SMC : il ne le recalcule ni ne le
+  contredit. `VALID` ne signifie jamais rentabilité.
+- Budgets de tokens/appels, annulation, isolation des erreurs par agent.
+- `team_config()` fournit la définition d'équipe au runner `AgentService`
+  existant, sans clé ni endpoint.
+
+Tests : 20 (catalogue, portée des données, prompts, validation structurelle,
+statistiques inventées, macro synthétique, Red Team, synthèse, run complet,
+budgets, échec isolé, annulation, plan sans appel, absence de secret).
+Suite complète : **169 tests**.
+Limites : l'exécution LLM réelle dépend de l'hôte ; aucun appel modèle n'a été
+fait ici. Les connecteurs de marché réels (P3.6) et le workspace (P3.7) restent à
+développer. Aucun run CI lancé.

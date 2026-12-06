@@ -1,0 +1,265 @@
+"""Research team: agent scopes, report validation, Red Team, budgets."""
+
+import json
+import sys
+
+from _harness import run
+
+from agent_engine import (AGENT_SPECS, ROLES, agent_prompt, context_slice,
+                          deterministic_red_team, synthesize, validate_report)
+from research_team import (ResearchConfig, plan_research, run_research, team_config)
+
+
+def ctx(verdict="CAUTION", bias="bearish", macro_na=False, stats=True, missing=None):
+    return {
+        "context_hash": "hash123",
+        "as_of": "2026-01-01T00:00:00Z",
+        "instrument": {"symbol": "Volatility 75 Index",
+                       "category": "synthetic" if macro_na else "fx"},
+        "smc": {"mtf": {"verdict": verdict, "bias": bias,
+                        "context": {"status": "VALID"}, "setup": {"status": "CAUTION"},
+                        "execution": {"status": "CAUTION"}},
+                "per_timeframe": {"H4": {"bias": bias, "last_event": None}}},
+        "history_stats": ({"available": True, "trades": 10, "win_rate": 0.5}
+                          if stats else {"available": False}),
+        "macro_news": {"not_applicable": macro_na, "news": [], "macro": []},
+        "data_quality": {"missing_timeframes": missing or []},
+        "zones": {}, "events": {}, "volatility": {},
+    }
+
+
+def report(agent, **over):
+    base = {
+        "agent": agent, "role": AGENT_SPECS[agent]["role"],
+        "findings": ["structure baissière confirmée sur H4"],
+        "evidence": [{"claim": "structure", "source": "datahub:smc:analysis",
+                      "timestamp": "2026-01-01T00:00:00Z"}],
+        "scenarios": {"bullish": [], "bearish": []},
+        "invalidations": [], "confidence": "medium", "insufficient_evidence": False,
+    }
+    base.update(over)
+    return base
+
+
+def fake_llm(agent, messages):
+    if agent == "macro_analyst":
+        return json.dumps(report(agent, findings=["NOT_APPLICABLE: synthetic index"]))
+    return json.dumps(report(agent))
+
+
+# ---------------------------------------------------------------------------
+# Catalogue and scoping
+# ---------------------------------------------------------------------------
+
+
+def test_catalog_has_ten_unique_agents():
+    assert ROLES == ("market_context", "smc_analyst", "quant_analyst", "macro_analyst",
+                     "news_analyst", "bull_researcher", "bear_researcher", "risk_analyst",
+                     "red_team", "synthesizer")
+    assert len({AGENT_SPECS[a]["role"] for a in ROLES}) == 10
+    assert all(AGENT_SPECS[a]["allowed_data"] for a in ROLES)
+
+
+def test_data_scope_is_enforced():
+    context = ctx()
+    quant = context_slice("quant_analyst", context)
+    assert set(quant) == {"instrument", "as_of", "history_stats"}
+    smc = context_slice("smc_analyst", context)
+    assert "smc.per_timeframe" in smc and "history_stats" not in smc
+    assert "macro_news" not in smc
+
+
+def test_prompt_contains_schema_and_scope():
+    messages = agent_prompt("smc_analyst", ctx())
+    assert messages[0]["role"] == "system" and messages[1]["role"] == "user"
+    joined = messages[0]["content"] + messages[1]["content"]
+    assert "OUTPUT_SCHEMA" not in joined  # the schema itself is inlined as JSON
+    assert "\"insufficient_evidence\"" in joined
+    assert "smc" in messages[1]["content"]
+    assert "history_stats" not in messages[1]["content"]
+
+
+def test_macro_prompt_carries_not_applicable():
+    messages = agent_prompt("macro_analyst", ctx(macro_na=True))
+    assert "NOT_APPLICABLE" in (messages[0]["content"] + messages[1]["content"])
+
+
+# ---------------------------------------------------------------------------
+# Validation
+# ---------------------------------------------------------------------------
+
+
+def test_valid_report_passes():
+    assert validate_report(report("smc_analyst"), "smc_analyst", ctx()) == {"ok": True, "errors": []}
+
+
+def test_structural_errors():
+    bad = validate_report(report("smc_analyst", confidence="certain"),
+                          "smc_analyst", ctx())
+    assert bad["ok"] is False
+    assert any("confidence" in e for e in bad["errors"])
+
+    wrong_agent = validate_report(report("smc_analyst"), "risk_analyst", ctx())
+    assert any("agent must be" in e for e in wrong_agent["errors"])
+
+    no_evidence = validate_report(report("smc_analyst", evidence=[]), "smc_analyst", ctx())
+    assert any("evidence" in e for e in no_evidence["errors"])
+
+    bad_source = validate_report(
+        report("smc_analyst", evidence=[{"claim": "c", "source": "trust me",
+                                         "timestamp": "2026-01-01T00:00:00Z"}]),
+        "smc_analyst", ctx())
+    assert any("unresolvable" in e for e in bad_source["errors"])
+
+    empty = validate_report(report("smc_analyst", findings=[]), "smc_analyst", ctx())
+    assert any("insufficient_evidence" in e for e in empty["errors"])
+
+
+def test_quant_cannot_invent_statistics():
+    result = validate_report(report("quant_analyst", findings=["win rate 63%"]),
+                             "quant_analyst", ctx(stats=False))
+    assert result["ok"] is False
+    assert any("statistic" in e for e in result["errors"])
+    allowed = validate_report(report("quant_analyst", findings=["win rate 50% from the journal"]),
+                              "quant_analyst", ctx(stats=True))
+    assert allowed["ok"] is True
+
+
+def test_macro_must_answer_not_applicable_for_synthetic():
+    bad = validate_report(report("macro_analyst", findings=["CPI supports a bullish move"]),
+                          "macro_analyst", ctx(macro_na=True))
+    assert bad["ok"] is False
+    good = validate_report(report("macro_analyst", findings=["NOT_APPLICABLE for a synthetic index"]),
+                           "macro_analyst", ctx(macro_na=True))
+    assert good["ok"] is True
+
+
+# ---------------------------------------------------------------------------
+# Red Team and synthesis
+# ---------------------------------------------------------------------------
+
+
+def test_red_team_detects_contradictions_and_missing_data():
+    reports = {
+        "bull_researcher": {"payload": report("bull_researcher", findings=["VALID setup"], confidence="high")},
+        "macro_analyst": {"payload": report("macro_analyst", findings=["2% CPI surprise"])},
+        "smc_analyst": {"payload": report("smc_analyst", findings=["M1 trigger present"])},
+        "quant_analyst": {"payload": report("quant_analyst", findings=["profit factor 2.1"])},
+    }
+    findings = deterministic_red_team(ctx(verdict="REJECT", macro_na=True, stats=False, missing=["M1"]),
+                                      reports)
+    kinds = {(f["agent"], f["kind"]) for f in findings}
+    assert ("bull_researcher", "contradiction") in kinds
+    assert ("macro_analyst", "contradiction") in kinds
+    assert ("smc_analyst", "missing_data") in kinds
+    assert ("quant_analyst", "unsupported_claim") in kinds
+
+
+def test_synthesizer_never_contradicts_the_engine():
+    reports = {"bull_researcher": {"payload": report("bull_researcher", findings=["VALID"]),
+                                   "validation": {"ok": True}}}
+    rejected = synthesize(ctx(verdict="REJECT"), reports, [])
+    assert rejected["engine_verdict"] == "REJECT"
+    assert rejected["ai_conclusion"] == "NO_SETUP"
+
+
+def test_synthesizer_valid_without_blockers_is_watch_only():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    result = synthesize(ctx(verdict="VALID"), reports, [])
+    assert result["ai_conclusion"] == "WATCH_OPPORTUNITY"
+    assert any("not profitability" in limit for limit in result["limitations"])
+
+
+def test_synthesizer_valid_with_red_team_blocker_waits():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    result = synthesize(ctx(verdict="VALID"), reports,
+                        [{"agent": "bull_researcher", "kind": "contradiction", "detail": "x"}])
+    assert result["ai_conclusion"] == "WAIT"
+
+
+def test_synthesizer_insufficient_evidence_waits():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["quant_analyst"]["payload"]["insufficient_evidence"] = True
+    result = synthesize(ctx(verdict="VALID"), reports, [])
+    assert result["ai_conclusion"] == "WAIT"
+
+
+# ---------------------------------------------------------------------------
+# Orchestration
+# ---------------------------------------------------------------------------
+
+
+def test_full_run_reports_and_decision():
+    calls = []
+
+    def llm(agent, messages):
+        calls.append(agent)
+        return fake_llm(agent, messages)
+
+    result = run_research(ctx(), llm)
+    assert calls == list(ROLES)
+    assert result["context_hash"] == "hash123"
+    assert set(result["reports"]) == set(ROLES)
+    assert result["budget"]["calls"] == 10
+    assert result["decision"]["engine_verdict"] == "CAUTION"
+    assert result["decision"]["ai_conclusion"] in ("WAIT", "NO_SETUP")
+    json.dumps(result)
+
+
+def test_call_budget_is_enforced():
+    calls = []
+    result = run_research(ctx(), lambda agent, messages: (calls.append(agent), fake_llm(agent, messages))[1],
+                          ResearchConfig(max_llm_calls=3))
+    assert len(calls) == 3
+    assert result["budget"]["calls"] == 3
+    assert any(t.get("skipped") == "call_budget" for t in result["transcript"])
+
+
+def test_char_budget_is_enforced():
+    result = run_research(ctx(), fake_llm, ResearchConfig(max_total_chars=10))
+    assert result["budget"]["calls"] == 0
+    assert any(t.get("skipped") == "char_budget" for t in result["transcript"])
+
+
+def test_one_failing_agent_does_not_stop_the_team():
+    def llm(agent, messages):
+        if agent == "smc_analyst":
+            raise RuntimeError("model timeout")
+        return fake_llm(agent, messages)
+
+    result = run_research(ctx(), llm)
+    assert "RuntimeError" in result["reports"]["smc_analyst"]["error"]
+    assert result["reports"]["bull_researcher"]["payload"]["agent"] == "bull_researcher"
+    assert result["budget"]["calls"] == 10
+
+
+def test_cancellation_stops_before_the_next_call():
+    calls = []
+    ticks = {"n": 0}
+
+    def cancel():
+        ticks["n"] += 1
+        return ticks["n"] > 1
+
+    run_research(ctx(), lambda agent, messages: (calls.append(agent), fake_llm(agent, messages))[1],
+                 cancel=cancel)
+    assert len(calls) == 1
+
+
+def test_plan_research_makes_no_call():
+    plan = plan_research(ctx())
+    assert len(plan["agents"]) == 10
+    assert plan["agents"][0]["messages"][0]["role"] == "system"
+    assert plan["context_hash"] == "hash123"
+
+
+def test_team_config_has_no_secret():
+    config = team_config({"smc_analyst": "openai/gpt-test"})
+    text = json.dumps(config)
+    assert len(config["members"]) == 10
+    assert "api_key" not in text and "sk-" not in text
+    assert config["members"][1]["model"] == "openai/gpt-test"
+
+
+if __name__ == "__main__":
+    sys.exit(run(globals()))
