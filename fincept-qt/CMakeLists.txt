@@ -3342,6 +3342,8 @@ set_source_files_properties(
     src/screens/quantlib/QuantLibParamForm.cpp
     src/screens/quantlib/QuantLibResultView.cpp
     src/screens/quantlib/QuantLibGuide.cpp
+    # AI Research: file-local constants/helpers can collide with other screens in a unity batch
+    src/screens/ai_research/AiResearchScreen.cpp
     src/trading/brokers/BrokerHttp.cpp
     src/trading/websocket/ZerodhaWebSocket.cpp
     src/trading/websocket/AngelOneWebSocket.cpp

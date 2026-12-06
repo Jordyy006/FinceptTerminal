@@ -30,7 +30,7 @@ namespace fincept::screens {
 
 namespace {
 
-constexpr const char* kAnalyst = "custom/analyst.py";
+constexpr const char* kResearchAnalyst = "custom/analyst.py";
 const QStringList kTimeframes{QStringLiteral("H4"), QStringLiteral("H1"),
                               QStringLiteral("M15"), QStringLiteral("M5"),
                               QStringLiteral("M1")};
@@ -183,7 +183,7 @@ void AiResearchScreen::start_research() {
     const QString instrument = instrument_->currentText();
     const QString category = category_->currentText();
 
-    call_python(kAnalyst, {"context", "--data", "-", "--instrument", instrument,
+    call_python(kResearchAnalyst, {"context", "--data", "-", "--instrument", instrument,
                            "--category", category}, data,
                 [this, instrument, category](const QJsonObject& context) {
                     const QJsonObject info = context.value("instrument").toObject();
@@ -199,12 +199,12 @@ void AiResearchScreen::start_research() {
                     context_path_ = temp_json(context);
                     context_view_->setPlainText(
                         QString::fromUtf8(QJsonDocument(context).toJson(QJsonDocument::Indented)));
-                    call_python(kAnalyst, {"workspace", "--action", "start", "--instrument", instrument,
+                    call_python(kResearchAnalyst, {"workspace", "--action", "start", "--instrument", instrument,
                                            "--category", category,
                                            "--timeframes", "H4,H1,M15,M5,M1"}, {},
                                 [this](const QJsonObject& session) {
                                     session_id_ = session.value("id").toString();
-                                    call_python(kAnalyst, {"research-plan", "--context",
+                                    call_python(kResearchAnalyst, {"research-plan", "--context",
                                                            QStringLiteral("@") + context_path_}, {},
                                                 [this](const QJsonObject& plan) {
                                                     agent_prompts_ = plan.value("agents").toArray();
@@ -308,14 +308,14 @@ void AiResearchScreen::on_llm_finished(const ai_chat::LlmResponse& response) {
 void AiResearchScreen::evaluate() {
     set_status(tr("Evaluating the team reports..."));
     const QString reports_path = temp_json(agent_answers_);
-    call_python(kAnalyst, {"research-evaluate", "--context", QStringLiteral("@") + context_path_,
+    call_python(kResearchAnalyst, {"research-evaluate", "--context", QStringLiteral("@") + context_path_,
                            "--reports", QStringLiteral("@") + reports_path}, {},
                 [this](const QJsonObject& result) {
                     decision_view_->setPlainText(QString::fromUtf8(
                         QJsonDocument(result.value("decision").toObject())
                             .toJson(QJsonDocument::Indented)));
                     const QString result_path = temp_json(result);
-                    call_python(kAnalyst, {"workspace", "--action", "save", "--session", session_id_,
+                    call_python(kResearchAnalyst, {"workspace", "--action", "save", "--session", session_id_,
                                            "--result", QStringLiteral("@") + result_path}, {},
                                 [this](const QJsonObject& saved) {
                                     set_status(tr("Research saved (%1).")
@@ -334,7 +334,7 @@ void AiResearchScreen::cancel_research() {
         pending_session_.clear();
     }
     if (!session_id_.isEmpty()) {
-        call_python(kAnalyst, {"workspace", "--action", "cancel", "--session", session_id_}, {},
+        call_python(kResearchAnalyst, {"workspace", "--action", "cancel", "--session", session_id_}, {},
                     [this](const QJsonObject&) {
                         set_status(tr("Research cancelled."));
                         run_->setEnabled(true);
@@ -348,7 +348,7 @@ void AiResearchScreen::cancel_research() {
 }
 
 void AiResearchScreen::load_history() {
-    call_python(kAnalyst, {"workspace", "--action", "list", "--limit", "30"}, {},
+    call_python(kResearchAnalyst, {"workspace", "--action", "list", "--limit", "30"}, {},
                 [this](const QJsonObject& out) {
                     history_->clear();
                     for (const QJsonValue& value : out.value("sessions").toArray()) {
@@ -366,7 +366,7 @@ void AiResearchScreen::load_history() {
 
 void AiResearchScreen::open_session(QListWidgetItem* item) {
     const QString id = item->data(Qt::UserRole).toString();
-    call_python(kAnalyst, {"workspace", "--action", "get", "--session", id}, {},
+    call_python(kResearchAnalyst, {"workspace", "--action", "get", "--session", id}, {},
                 [this](const QJsonObject& session) {
                     const QJsonValue result = session.value("result");
                     if (result.isObject())
