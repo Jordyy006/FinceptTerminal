@@ -70,5 +70,43 @@ def test_invalid_status_is_rejected():
     assert raised
 
 
+def test_cancel_stops_a_running_execution():
+    import json
+
+    from research_team import ResearchConfig
+    from test_research_team import ctx, report
+
+    ws = ResearchWorkspace()
+    session = ws.start("V75")
+    calls = []
+
+    def llm(agent, messages):
+        calls.append(agent)
+        ws.cancel(session["id"])  # user clicks Cancel while the team runs
+        return json.dumps(report(agent))
+
+    row = ws.execute_session(session["id"], ctx(), llm, ResearchConfig())
+    assert row["status"] == "cancelled"
+    assert row["cancel_requested"] is True
+    assert len(calls) == 1  # the next agent call saw the cancellation
+    assert any(t.get("skipped") == "cancelled" for t in row["result"]["transcript"])
+
+
+def test_execute_session_completes_and_persists_the_result():
+    import json
+
+    from research_team import ResearchConfig
+    from test_research_team import ctx, report
+
+    ws = ResearchWorkspace()
+    session = ws.start("V75")
+    row = ws.execute_session(
+        session["id"], ctx(), lambda agent, messages: json.dumps(report(agent)),
+        ResearchConfig(max_llm_calls=2))
+    assert row["status"] == "completed"
+    assert row["result"]["budget"]["calls"] == 2
+    assert row["result"]["decision"]["engine_verdict"] == "CAUTION"
+
+
 if __name__ == "__main__":
     sys.exit(run(globals()))

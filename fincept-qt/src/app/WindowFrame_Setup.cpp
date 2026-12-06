@@ -20,6 +20,7 @@
 #include "screens/about/AboutScreen.h"
 #include "screens/agent_config/AgentConfigScreen.h"
 #include "screens/ai_chat/AiChatScreen.h"
+#include "screens/ai_research/AiResearchScreen.h"
 #include "screens/ai_quant_lab/AIQuantLabScreen.h"
 #include "screens/akshare/AkShareScreen.h"
 #include "screens/algo_trading/AlgoTradingScreen.h"
@@ -255,6 +256,7 @@ void WindowFrame::setup_dock_screens() {
     dock_router_->register_factory("ai_chat", [](QWidget* parent) { return new screens::AiChatScreen(parent); });
     dock_router_->register_factory("backtesting", [](QWidget* parent) { return new screens::BacktestingScreen(parent); });
     dock_router_->register_factory("smc_lab", [](QWidget* parent) { return new screens::SmcLabScreen(parent); });
+    dock_router_->register_factory("ai_research", [](QWidget* parent) { return new screens::AiResearchScreen(parent); });
     dock_router_->register_factory("algo_trading", [](QWidget* parent) { return new screens::AlgoTradingScreen(parent); });
     dock_router_->register_factory("node_editor", [](QWidget* parent) { return new workflow::NodeEditorScreen(parent); });
     dock_router_->register_factory("code_editor", [](QWidget* parent) { return new screens::CodeEditorScreen(parent); });

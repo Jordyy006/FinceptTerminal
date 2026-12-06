@@ -1916,6 +1916,7 @@ set(SCREEN_SOURCES
     src/screens/screener/ScreenerResultsModel.cpp
     src/screens/screener/ScreenerCriteriaBuilder.cpp
     src/screens/smc/SmcLabScreen.cpp
+    src/screens/ai_research/AiResearchScreen.cpp
     src/screens/docs/DocsScreen_Pages_Intro.cpp
     src/screens/docs/DocsScreen_Pages_Trading.cpp
     src/screens/docs/DocsScreen_Pages_Data.cpp

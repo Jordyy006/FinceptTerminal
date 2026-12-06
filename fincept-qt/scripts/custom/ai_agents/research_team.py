@@ -63,7 +63,7 @@ def plan_research(context: dict, agents=None, max_chars: int = 6000) -> dict:
     }
 
 
-def _parse_json(text: str) -> tuple[dict | None, str | None]:
+def parse_agent_json(text: str) -> tuple[dict | None, str | None]:
     text = text or ""
     try:
         value = json.loads(text)
@@ -123,7 +123,7 @@ def run_research(context: dict, llm_fn, config: ResearchConfig | None = None,
         if error:
             entry = {"payload": None, "validation": {"ok": False, "errors": [error]}, "error": error}
         else:
-            payload, parse_error = _parse_json(raw)
+            payload, parse_error = parse_agent_json(raw)
             if parse_error:
                 entry = {"payload": None, "validation": {"ok": False, "errors": [parse_error]},
                          "raw_excerpt": raw[:2000]}

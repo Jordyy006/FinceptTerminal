@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS research_sessions (
     as_of        TEXT,
     context_hash TEXT,
     status       TEXT NOT NULL DEFAULT 'pending',
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
     parent_id    TEXT,
     created_at   TEXT,
     updated_at   TEXT,
@@ -69,6 +70,9 @@ class ResearchWorkspace:
         self._conn = sqlite3.connect(self.path)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA)
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(research_sessions)")}
+        if "cancel_requested" not in columns:  # migrate a DB from the first version
+            self._conn.execute("ALTER TABLE research_sessions ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0")
         self._conn.commit()
 
     def close(self) -> None:
@@ -107,7 +111,29 @@ class ResearchWorkspace:
         return self.get(session_id)
 
     def cancel(self, session_id: str) -> dict | None:
-        return self.save(session_id, status="cancelled")
+        """Mark the session cancelled AND request the running execution to stop."""
+        self._conn.execute(
+            "UPDATE research_sessions SET status = 'cancelled', cancel_requested = 1, updated_at = ? WHERE id = ?",
+            (_now(), session_id))
+        self._conn.commit()
+        return self.get(session_id)
+
+    def cancel_requested(self, session_id: str) -> bool:
+        row = self._conn.execute("SELECT cancel_requested FROM research_sessions WHERE id = ?",
+                                 (session_id,)).fetchone()
+        return bool(row and row["cancel_requested"])
+
+    def execute_session(self, session_id: str, context: dict, llm_fn, config=None) -> dict | None:
+        """Run the research team for a session, honouring cancel() during the run."""
+        from research_team import run_research
+
+        if not self.get(session_id):
+            return None
+        self.save(session_id, status="running")
+        result = run_research(context, llm_fn, config,
+                              cancel=lambda: self.cancel_requested(session_id))
+        status = "cancelled" if self.cancel_requested(session_id) else "completed"
+        return self.save(session_id, result=result, status=status)
 
     def rerun(self, session_id: str) -> dict | None:
         parent = self.get(session_id)
@@ -139,4 +165,5 @@ class ResearchWorkspace:
         data = dict(row)
         data["timeframes"] = json.loads(data.get("timeframes") or "[]")
         data["result"] = json.loads(data["result"]) if data.get("result") else None
+        data["cancel_requested"] = bool(data.get("cancel_requested"))
         return data

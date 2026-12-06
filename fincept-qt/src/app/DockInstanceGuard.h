@@ -49,7 +49,7 @@ inline const QStringList& multi_instance_types() {
         QStringLiteral("crypto_center"),    QStringLiteral("alt_investments"), QStringLiteral("ma_analytics"),
         QStringLiteral("quantlib"),         QStringLiteral("ai_quant_lab"),    QStringLiteral("trade_viz"),
         QStringLiteral("backtesting"),      QStringLiteral("code_editor"),     QStringLiteral("excel"),
-        QStringLiteral("smc_lab"),
+        QStringLiteral("smc_lab"),          QStringLiteral("ai_research"),
     };
     return kTypes;
 }

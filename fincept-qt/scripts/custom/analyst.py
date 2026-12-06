@@ -43,11 +43,11 @@ for _sub in (
         sys.path.insert(0, _p)
 
 from advanced import monte_carlo, walk_forward  # noqa: E402
-from agent_engine import deterministic_red_team, synthesize, validate_report  # noqa: E402
+from agent_engine import cross_examine, deterministic_red_team, synthesize, validate_report  # noqa: E402
 from autopsy import autopsy  # noqa: E402
 from journal import JournalEntry, r_multiple, stats  # noqa: E402
 from intel_hub import IntelHub  # noqa: E402
-from knowledge_base import KnowledgeBase  # noqa: E402
+from knowledge_base import KnowledgeBase, default_path as knowledge_default_path  # noqa: E402
 from market_context import build_market_context  # noqa: E402
 from mt5_sync import pair_deals, to_journal  # noqa: E402
 from mtf import analyze_mtf  # noqa: E402
@@ -55,8 +55,8 @@ from orchestrator import run_team  # noqa: E402
 from overlay import build_overlay, provisional_overlay  # noqa: E402
 from performance import performance  # noqa: E402
 from replay import candle_from_dict, session_from_payload  # noqa: E402
-from research_team import plan_research, team_config  # noqa: E402
-from research_workspace import ResearchWorkspace  # noqa: E402
+from research_team import parse_agent_json, plan_research, team_config  # noqa: E402
+from research_workspace import ResearchWorkspace, default_path as workspace_default_path  # noqa: E402
 from risk import RiskLimits, check_limits, size_position  # noqa: E402
 from scanner import ScanFilters, scan  # noqa: E402
 from store import JournalStore  # noqa: E402
@@ -81,6 +81,7 @@ COMMANDS = {
     "context": "normalized market context for agents (SMC/MTF/validator/zones/news/journal)",
     "research-plan": "prompts per research agent + team config, no model call",
     "research-validate": "validate one agent report against the context and run the deterministic Red Team",
+    "research-evaluate": "context + raw agent answers -> validation, Red Team, DecisionReport (host contract)",
     "workspace": "research sessions: start, save, list, get, cancel, rerun",
     "kb-import": "persist journal entries in the FTS5 knowledge base",
     "kb-query": "ranked full-text search over the knowledge base",
@@ -289,6 +290,10 @@ def cmd_context(args) -> dict:
 
 
 def _context_from_args(args) -> dict:
+    if getattr(args, "context", None):
+        return _read_payload(args.context)
+    if not args.data:
+        raise ValueError("--data or --context is required")
     payload = _read_payload(args.data)
     if not isinstance(payload, dict):
         raise ValueError("--data must be {timeframe: [candles]}")
@@ -321,8 +326,36 @@ def cmd_research_validate(args) -> dict:
             "decision": synthesize(context, reports, red_team)}
 
 
+def cmd_research_evaluate(args) -> dict:
+    """Host-facing: context + raw agent answers -> validation, Red Team, decision."""
+    context = _read_payload(args.context)
+    raw = _read_payload(args.reports)
+    if not isinstance(raw, dict):
+        raise ValueError("--reports must be {agent: raw answer or payload}")
+    reports = {}
+    for agent, value in raw.items():
+        if isinstance(value, str):
+            payload, error = parse_agent_json(value)
+        elif isinstance(value, dict) and "payload" in value:
+            payload, error = value.get("payload"), None
+        else:
+            payload, error = value, None
+        if not isinstance(payload, dict):
+            validation = {"ok": False, "errors": [error or "no JSON payload"]}
+        else:
+            validation = validate_report(payload, agent, context)
+        reports[agent] = {"payload": payload, "validation": validation}
+    red_team = deterministic_red_team(context, reports)
+    cross = cross_examine(context, reports)
+    findings = red_team + cross["findings"]
+    return {"decision": synthesize(context, reports, findings),
+            "red_team": findings,
+            "cross_examination": cross,
+            "reports": {agent: entry["validation"] for agent, entry in reports.items()}}
+
+
 def cmd_workspace(args) -> dict:
-    with ResearchWorkspace(args.db) as ws:
+    with ResearchWorkspace(args.db or workspace_default_path()) as ws:
         if args.action == "start":
             timeframes = [t.strip() for t in (args.timeframes or "").split(",") if t.strip()]
             return ws.start(args.instrument, args.category, timeframes, args.as_of or "")
@@ -344,13 +377,13 @@ def cmd_kb_import(args) -> dict:
     rows = _read_payload(args.trades)
     if not isinstance(rows, list):
         raise ValueError("--trades must be a JSON array")
-    with KnowledgeBase(args.db) as kb:
+    with KnowledgeBase(args.db or knowledge_default_path()) as kb:
         imported = kb.import_journal(rows)
         return {"imported": imported, "db": kb.path, "stats": kb.stats()}
 
 
 def cmd_kb_query(args) -> dict:
-    with KnowledgeBase(args.db) as kb:
+    with KnowledgeBase(args.db or knowledge_default_path()) as kb:
         results = kb.query(args.text, top=args.limit, kind=args.kind)
         return {"count": len(results), "results": results, "db": kb.path, "stats": kb.stats()}
 
@@ -487,7 +520,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_context_args(sp):
         sp.add_argument("--instrument", default="Volatility 75 Index")
-        sp.add_argument("--data", required=True, help="{timeframe: [candles]} (- for stdin)")
+        sp.add_argument("--data", default=None, help="{timeframe: [candles]} (- for stdin)")
+        sp.add_argument("--context", default=None,
+                        help="existing MarketContext JSON (@file); skips --data")
         sp.add_argument("--category", default="synthetic",
                         choices=("fx", "index", "commodity", "synthetic", "crypto"))
         sp.add_argument("--as-of", default=None, help="UTC decision instant (ISO-8601)")
@@ -513,6 +548,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--agent", required=True)
     p.add_argument("--report", required=True, help="JSON agent report (- for stdin)")
     p.set_defaults(func=cmd_research_validate)
+
+    p = sub.add_parser("research-evaluate", help=COMMANDS["research-evaluate"])
+    p.add_argument("--context", required=True, help="MarketContext JSON (@file)")
+    p.add_argument("--reports", required=True, help="{agent: raw answer} JSON (@file)")
+    p.set_defaults(func=cmd_research_evaluate)
 
     p = sub.add_parser("workspace", help=COMMANDS["workspace"])
     p.add_argument("--action", required=True,

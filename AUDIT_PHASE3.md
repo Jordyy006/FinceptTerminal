@@ -335,3 +335,56 @@ run Windows vert connu est `47620782623` sur `3358031`.
 Limites conservées : validation MT5 réelle toujours bloquée dans cet
 environnement (`IPC initialize failed`), aucun appel LLM réel, aucun appel
 réseau réel pour P3.6.
+
+## 15. P3.8 - Dernières intégrations
+
+### Chemins de persistance
+
+Les commandes `kb-*` et `workspace` résolvent désormais `--db` absent vers
+`default_path()` (AppData du terminal). Le mode `:memory:` reste le défaut des
+constructeurs, donc les tests restent isolés, mais un processus de production ne
+perd plus ses données à la fermeture.
+
+### Annulation liée à l'exécution
+
+`research_sessions` gagne `cancel_requested` (migration des bases existantes).
+`cancel()` demande l'arrêt, `execute_session()` lance `run_research` avec
+`cancel=lambda: cancel_requested(id)` et enregistre `cancelled` ou `completed`.
+Testé : l'agent suivant ne s'exécute pas après annulation, et la session
+persistée reflète `cancelled`.
+
+### Connexions réseau réelles vérifiées (2026-12-06)
+
+| Source | Résultat réel |
+|---|---|
+| World Bank | ✅ répond, indicateur GDP parsé |
+| ECB | ✅ répond avec la clé SDMX complète (`D.USD.EUR.SP00.A`) |
+| BRVM | ✅ 20 valeurs réelles |
+| BCEAO RSS | ✅ 10 annonces réelles |
+| GDELT | ⚠️ HTTP 429 depuis cette IP (erreur désormais remontée, pas masquée) |
+| IMF | ❌ `dataservices.imf.org` ne résout plus ; base configurable via `IMF_SDMX_BASE` |
+| FRED | ⏸️ clé gratuite `FRED_API_KEY` requise, absente ici |
+
+### Branchement sur le vrai LlmService
+
+Nouvel écran `AiResearchScreen` (`ai_research`) :
+- bougies MT5 via DataHub ;
+- `analyst context` puis `research-plan` (même instantané) ;
+- un appel `LlmService::chat_streaming` par agent, `ToolPolicy::None`, session
+  dédiée, réponses corrélées par `origin_session_id` ;
+- `analyst research-evaluate` pour valider les réponses, le Red Team et la
+  décision ;
+- sauvegarde et historique dans le Research Workspace ;
+- annulation reliée à `cancel_active_request` et à la session.
+
+Aucune logique SMC, risque ou performance dans l'écran.
+
+### Non réalisé
+
+- **Premier run LLM réel de bout en bout** : aucun runtime LLM local (Ollama
+  absent) et aucun provider configuré accessible depuis cet environnement. À
+  faire dans le terminal avec un provider configuré.
+- La compilation de l'écran C++ est vérifiée par la CI Windows, pas localement
+  (ni Qt ni MSVC sur cette machine).
+
+Suite complète : **194 tests** Python verts.

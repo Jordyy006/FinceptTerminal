@@ -154,9 +154,13 @@ class IntelHub:
                                    tags=["macro", "ecb"], fetched_at=_iso(self.now())))
         return items
 
-    def imf(self, dataset: str, key: str, limit: int = 10) -> list[IntelItem]:
-        url = (f"https://dataservices.imf.org/REST/SDMX_JSON.svc/CompactData/"
-               f"{quote(dataset)}/{quote(key)}")
+    def imf(self, dataset: str, key: str, limit: int = 10,
+            base_url: str | None = None) -> list[IntelItem]:
+        # The legacy dataservices.imf.org host no longer resolves (2026). The
+        # base stays configurable instead of hardcoding a guessed replacement.
+        base = base_url or os.environ.get("IMF_SDMX_BASE",
+                                          "https://dataservices.imf.org/REST/SDMX_JSON.svc")
+        url = f"{base.rstrip('/')}/CompactData/{quote(dataset)}/{quote(key)}"
         payload = self._cached(f"imf:{dataset}:{key}", lambda: json.loads(self.http_get(url)))
         data_set = ((payload or {}).get("CompactData") or {}).get("DataSet") or {}
         series = data_set.get("Series") or []
@@ -209,6 +213,8 @@ class IntelHub:
     def gdelt(self, query: str, maxrecords: int = 20) -> list[IntelItem]:
         from gdelt_provider import search
         result = self._cached(f"gdelt:{query}:{maxrecords}", lambda: search(query, maxrecords=maxrecords))
+        if (result or {}).get("error"):
+            raise RuntimeError(f"GDELT: {result['error']}")
         items = []
         for article in (result or {}).get("articles", [])[:maxrecords]:
             items.append(IntelItem(
@@ -223,7 +229,7 @@ class IntelHub:
         from brvm_provider import equities
         result = self._cached("brvm:equities", lambda: equities())
         items = []
-        for row in (result or {}).get("rows", [])[:20]:
+        for row in (result or {}).get("equities", [])[:20]:
             name = str(row.get("symbol") or row.get("name") or "BRVM")
             items.append(IntelItem(source="BRVM", title=name,
                                    summary=json.dumps(row, ensure_ascii=False),
