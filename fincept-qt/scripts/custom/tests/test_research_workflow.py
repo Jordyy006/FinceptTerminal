@@ -72,6 +72,29 @@ def test_workspace_auto_category():
             assert session["category"] == expected, (instrument, session)
 
 
+def test_workspace_payload_has_no_null_error():
+    """Regression: session JSON must not carry `"error": null`.
+
+    The AI Research screen treats a string "error" field as failure; a null
+    error made every successful workspace start look like a Python error
+    (`Python error at stage: workspace_start`) and left sessions pending.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db = str(Path(tmp) / "research.db")
+        code, session = _call(["workspace", "--action", "start", "--db", db,
+                               "--instrument", "EURUSD", "--category", "auto"])
+        assert code == 0, session
+        assert "error" not in session, session
+        code, saved = _call(["workspace", "--action", "save", "--db", db,
+                             "--session", session["id"], "--status", "completed"])
+        assert code == 0, saved
+        assert "error" not in saved, saved
+        code, missing = _call(["workspace", "--action", "get", "--db", db,
+                               "--session", "does-not-exist"])
+        assert code == 0, missing
+        assert missing.get("error") == "session not found", missing
+
+
 def test_context_cli_refuses_explicit_mismatch():
     code, data = _call(["context", "--data", "-", "--instrument", "EURUSD",
                         "--category", "synthetic"], _frames_payload())

@@ -635,8 +635,11 @@ void AiResearchScreen::call_python(const QString& stage, const QString& script,
                 return;
             }
             const QJsonObject object = doc.object();
-            if (object.contains(QStringLiteral("error"))) {
-                const QString error = object.value(QStringLiteral("error")).toString();
+            // A null/empty "error" is not a failure: session payloads carry a
+            // nullable error field that is null on success.
+            const QJsonValue error_value = object.value(QStringLiteral("error"));
+            if (error_value.isString() && !error_value.toString().isEmpty()) {
+                const QString error = error_value.toString();
                 self->set_status(tr("Python error at stage: %1 - %2").arg(stage, error));
                 self->diagnostic(QStringLiteral("Python stage ") + stage, false, error.left(160));
                 if (on_error)

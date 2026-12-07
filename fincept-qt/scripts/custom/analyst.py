@@ -361,24 +361,41 @@ def cmd_research_evaluate(args) -> dict:
             "reports": {agent: entry["validation"] for agent, entry in reports.items()}}
 
 
+def _session_payload(session):
+    """CLI view of a session row.
+
+    Rows carry the nullable DB `error` column (null after start, "" after a
+    save); emitting it made JSON consumers that key on the presence of
+    "error" (the AI Research screen) treat a successful start/save/get as a
+    Python failure. A null/empty error is dropped; a real error string is
+    kept.
+    """
+    if session is None:
+        return None
+    return {k: v for k, v in session.items()
+            if not (k == "error" and (v is None or v == ""))}
+
+
 def cmd_workspace(args) -> dict:
     with ResearchWorkspace(args.db or workspace_default_path()) as ws:
         if args.action == "start":
             timeframes = [t.strip() for t in (args.timeframes or "").split(",") if t.strip()]
             # "auto" is resolved here: the stored session keeps a real category.
             category = resolve_category(args.instrument, args.category)["category"]
-            return ws.start(args.instrument, category, timeframes, args.as_of or "")
+            return _session_payload(ws.start(args.instrument, category, timeframes, args.as_of or ""))
         if args.action == "save":
             result = _read_payload(args.result) if args.result else None
-            return ws.save(args.session, result=result, status=args.status) or {"error": "session not found"}
+            saved = _session_payload(ws.save(args.session, result=result, status=args.status))
+            return saved or {"error": "session not found"}
         if args.action == "list":
-            return {"sessions": ws.list(limit=args.limit), "db": ws.path}
+            sessions = [_session_payload(s) for s in ws.list(limit=args.limit)]
+            return {"sessions": sessions, "db": ws.path}
         if args.action == "get":
-            return ws.get(args.session) or {"error": "session not found"}
+            return _session_payload(ws.get(args.session)) or {"error": "session not found"}
         if args.action == "cancel":
-            return ws.cancel(args.session) or {"error": "session not found"}
+            return _session_payload(ws.cancel(args.session)) or {"error": "session not found"}
         if args.action == "rerun":
-            return ws.rerun(args.session) or {"error": "session not found"}
+            return _session_payload(ws.rerun(args.session)) or {"error": "session not found"}
     raise ValueError(f"unknown workspace action {args.action}")
 
 

@@ -527,6 +527,48 @@ routage LLM, fournisseur LLM) apparaît à son stage.
 - Le catalogue MT5 réel, le diagnostic et le premier run LLM n'ont pas pu être
   exécutés ici (`IPC initialize failed`, aucun provider LLM local).
 
+## 19. P3.10 - Correctif racine « Python error at stage: workspace_start »
+
+### 19.1 Symptôme
+
+Après P3.9, `Run research` échouait systématiquement à l'écran avec une erreur
+Python mentionnant `workspace`, alors qu'aucun `Script failed` n'apparaissait
+dans `fincept.log`, que les sessions restaient `pending` dans `research.db` et
+que la chaîne CLI complète passait en local.
+
+### 19.2 Cause racine
+
+Les lignes de session portent la colonne DB nullable `error` : `null` après
+`start`, `""` après `save`. La CLI émettait donc `"error": null` dans les
+réponses `workspace start/save/get/cancel/rerun`. Le `call_python()` introduit
+en P3.9 testait la **présence** de la clé `error`
+(`object.contains("error")`) pour décider d'un échec : chaque démarrage
+réussi était pris pour un échec Python, le flux s'arrêtait avant
+`research-plan`, et la session restait `pending`.
+
+### 19.3 Correctifs
+
+- Python (`analyst.py`) : `_session_payload()` retire une erreur `null`/vide
+  des sessions renvoyées par la CLI ; un vrai message d'erreur (ex.
+  `session not found`) est toujours émis. Ce correctif seul suffit pour les
+  builds déjà installés, dont l'exe teste la présence de la clé.
+- C++ (`AiResearchScreen::call_python`) : un échec n'est signalé que si
+  `error` est une chaîne non vide.
+- Test de régression `test_workspace_payload_has_no_null_error` (start/save
+  sans clé `error`, `get` inconnu toujours signalé).
+
+### 19.4 Preuves et limites
+
+- Suite Python : 203 tests verts ; chaîne complète `context → workspace
+  start → research-plan (10 agents) → research-evaluate → workspace save`
+  vérifiée avec le Python de l'app (`venv-numpy2`) sur les scripts du build
+  `ci-47620782623`.
+- `ci-47676333313` (P3.9, `cc8862a`) confirmé vert en CI ; les scripts des
+  builds `ci-47620782623` et `ci-47663281536` ont été resynchronisés.
+- Le correctif C++ exige un rebuild pour entrer dans l'exe ; le correctif
+  Python fonctionne avec l'exe actuel après redémarrage de l'application.
+- Premier run LLM réel toujours non exécuté dans cet environnement.
+
 ### 16.2 Architecture AgentService / LlmService - décision documentée
 
 L'écran appelle `LlmService::chat_streaming` agent par agent au lieu de passer
