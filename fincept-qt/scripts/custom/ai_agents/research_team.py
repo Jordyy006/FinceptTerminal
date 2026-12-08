@@ -72,6 +72,10 @@ def plan_research(context: dict, agents=None, max_chars: int = 6000,
     }
 
 
+def _json_error(exc: json.JSONDecodeError) -> str:
+    return f"{exc.msg} at line {exc.lineno} column {exc.colno} (char {exc.pos})"
+
+
 def parse_agent_json(text: str) -> tuple[dict | None, str | None]:
     text = text or ""
     if not text.strip():
@@ -79,15 +83,16 @@ def parse_agent_json(text: str) -> tuple[dict | None, str | None]:
     try:
         value = json.loads(text)
         return (value, None) if isinstance(value, dict) else (None, "answer is not a JSON object")
-    except json.JSONDecodeError:
-        start, end = text.find("{"), text.rfind("}")
-        if start >= 0 and end > start:
-            try:
-                value = json.loads(text[start:end + 1])
-                return (value, None) if isinstance(value, dict) else (None, "answer is not a JSON object")
-            except json.JSONDecodeError:
-                pass
-    return None, "invalid JSON answer"
+    except json.JSONDecodeError as exc:
+        first_error = _json_error(exc)
+    start, end = text.find("{"), text.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            value = json.loads(text[start:end + 1])
+            return (value, None) if isinstance(value, dict) else (None, "answer is not a JSON object")
+        except json.JSONDecodeError as exc:
+            return None, f"invalid JSON answer: {_json_error(exc)}"
+    return None, f"invalid JSON answer: {first_error} (no JSON object found)"
 
 
 def run_research(context: dict, llm_fn, config: ResearchConfig | None = None,

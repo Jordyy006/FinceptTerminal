@@ -886,6 +886,81 @@ inutilisables, identité instrument/score + timeframes, NOT_APPLICABLE
 re-routé, attempts/meta_available). Suite complète : **229 tests Python
 verts**. Aucun changement SMC/MTF/Validator.
 
+## 25. P3.13.3 - Transparence de la délibération et diagnostic des échecs
+
+### 25.1 Statut de délibération (P0)
+
+`decision.debate_status` vaut :
+
+- `complete_debate` : Bull, Bear et Red Team ont tous un rapport validé ;
+- `partial_debate` : au moins un de ces trois manque ;
+- `insufficient_context` : aucun verdict MTF exploitable dans le contexte.
+
+Une réponse valide du Synthesizer ne suffit donc plus à faire croire à une
+confrontation complète.
+
+### 25.2 Réponses vides et métadonnées (P0)
+
+`LlmResponse` expose `provider`, `model`, `prompt_tokens`, `completion_tokens`,
+`total_tokens`, mais **pas** `finish_reason` ni `provider_request_id` : ces
+champs ne sont pas inventés. L'enveloppe enregistre maintenant le provider et
+le modèle qui ont réellement répondu (pas seulement ceux configurés au
+dispatch), les tokens, `content_chars`, `buffer_chars` et `response_empty`.
+Une réponse vide est distinguée d'un JSON mal formé (`empty answer`).
+
+### 25.3 Diagnostics de parsing (P1)
+
+`parse_agent_json()` renvoie la position exacte de l'erreur :
+`<message> at line L column C (char N)`, y compris après extraction de
+l'objet entre accolades. Avec `raw_excerpt`, un JSON coupé ou mal échappé
+est maintenant localisable sans deviner.
+
+### 25.4 Réparation ciblée Quant (P1)
+
+Quand `research-evaluate` signale un `validation_failed` dû à une statistique
+citée sans `history_stats`, l'écran effectue **une seule** passe de
+réparation avec l'instruction explicite (retirer la statistique,
+`insufficient_evidence=true`), puis ré-évalue. Aucun retry aveugle n'est
+ajouté : la réponse réparée repasse par le Validator, qui reste strict.
+Un agent n'est réparé qu'une fois par run.
+
+### 25.5 Macro / news et indices synthétiques (P1)
+
+Pour un instrument `synthetic`, une condition d'exécution provenant de
+`macro_analyst` ou `news_analyst` est re-routée vers `not_applicable` :
+l'absence de macro ou d'actualité ne peut pas bloquer une configuration
+technique. La règle dépend de la catégorie et du rôle, pas du vocabulaire.
+Les groupes re-routés portent `routing_reasons`.
+
+### 25.6 Conditions structurées (P1)
+
+Le contrat accepte `logic` (`all|any`) et `sequence` (entier) par condition.
+Le validateur les contrôle ; les groupes exposent `logic` (ou
+`unspecified`) et la séquence minimale. Une liste plate n'est donc plus
+implicitement une conjonction.
+
+### 25.7 Provenance des preuves (P2)
+
+Un rapport qui cite `journal:<agent>` alors que cet agent n'a pas de rapport
+validé dans le run reçoit un finding `provenance_ambiguous` : une donnée
+historique ne peut pas être présentée comme la contribution courante de
+l'agent.
+
+### 25.8 Budgets de retry indépendants (P2)
+
+`agent_retries_` (erreur de requête) et `agent_parse_retries_` (réponse reçue
+non JSON) sont séparés. La colonne d'essais et l'enveloppe somment les deux,
+sans qu'un type d'échec consomme le budget de l'autre.
+
+### 25.9 Tests et limites
+
+Six nouveaux tests (debate_status, position d'erreur, reroutage synthétique,
+logic/sequence, validation, provenance). Suite complète : **235 tests Python
+verts**. Les échecs de Bear/Risk/Red Team restent à confirmer sur un vrai run
+avec un provider : le code fournit maintenant le diagnostic exact
+(`raw_excerpt`, position, tokens, réponse vide) mais ne peut pas garantir que
+le modèle produira un JSON valide.
+
 ### 16.2 Architecture AgentService / LlmService - décision documentée
 
 L'écran appelle `LlmService::chat_streaming` agent par agent au lieu de passer

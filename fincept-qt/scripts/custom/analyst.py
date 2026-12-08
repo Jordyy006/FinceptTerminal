@@ -354,7 +354,8 @@ def cmd_research_evaluate(args) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("--reports must be {agent: raw answer or payload}")
     _META_KEYS = ("provider", "model", "started_at", "completed_at", "retry_count",
-                  "attempts", "prior_agents_received", "prior_reports_count",
+                  "attempts", "prompt_tokens", "completion_tokens", "total_tokens",
+                  "response_empty", "repair", "prior_agents_received", "prior_reports_count",
                   "prior_parseable_agents", "prior_unusable_agents", "replanning_status")
     reports = {}
     for agent, value in raw.items():

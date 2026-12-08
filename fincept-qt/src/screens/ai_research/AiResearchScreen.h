@@ -57,6 +57,9 @@ class AiResearchScreen : public QWidget {
     void dispatch_agent(const QString& agent, const QJsonArray& messages);
     void on_llm_finished(const fincept::ai_chat::LlmResponse& response);
     void evaluate();
+    void save_evaluation(const QJsonObject& result);
+    bool begin_repairs(const QJsonObject& result);
+    void run_next_repair();
     void cancel_research();
 
     void load_history();
@@ -78,7 +81,12 @@ class AiResearchScreen : public QWidget {
     QJsonObject agent_answers_;
     QSet<QString> prior_agents_; // debate/closing/synthesis: re-planned with the real reports
     int agent_index_ = 0;
-    int agent_retries_ = 0;
+    int agent_retries_ = 0;       // request failures
+    int agent_parse_retries_ = 0; // received but non-JSON answers
+    QSet<QString> repair_attempted_;
+    QStringList repair_queue_;
+    QHash<QString, QString> repair_instructions_;
+    QString repairing_agent_;
     bool cancelled_ = false;
     bool diagnostic_mode_ = false;
     QString current_agent_;

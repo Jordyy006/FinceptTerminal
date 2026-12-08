@@ -40,7 +40,9 @@ OUTPUT_SCHEMA = {
     "invalidations": [{"kind": "invalidation",
                        "scenario": "<the scenario this condition voids>",
                        "event": "<what happens>", "level": "<price or null>",
-                       "timeframe": "<H4|H1|M15|M5|M1|shared>"}],
+                       "timeframe": "<H4|H1|M15|M5|M1|shared>",
+                       "logic": "all|any (optional)",
+                       "sequence": "<optional order>"}],
     "execution_blockers": ["<condition that currently blocks execution>"],
     "activation_conditions": ["<condition that would enable the setup>"],
     "case_kind": "correction|reversal|continuation|unclassified",
@@ -299,6 +301,10 @@ def validate_report(payload: dict, agent_id: str, context: dict) -> dict:
                 errors.append("an invalidation object needs a scenario")
             if not (item.get("event") or item.get("level")):
                 errors.append(f"{field}: an object needs an event or a level")
+            if item.get("logic") and item["logic"] not in ("all", "any"):
+                errors.append(f"{field}: logic must be all or any")
+            if "sequence" in item and not isinstance(item["sequence"], int):
+                errors.append(f"{field}: sequence must be an integer")
     case_kind = payload.get("case_kind")
     if case_kind is not None and case_kind not in CASE_KINDS:
         errors.append("case_kind must be correction|reversal|continuation|unclassified")
@@ -363,6 +369,17 @@ def deterministic_red_team(context: dict, reports: dict) -> list[dict]:
             if source and not source.startswith(EVIDENCE_SOURCE_PREFIXES):
                 findings.append({"agent": agent_id, "kind": "unsupported_claim",
                                  "detail": f"unresolvable evidence source {source}"})
+            if source.startswith("journal:"):
+                referenced = source.split(":", 1)[1].strip()
+                target = reports.get(referenced) or {}
+                target_validation = target.get("validation") or {}
+                if referenced in ROLES and (not target.get("payload")
+                                            or target_validation.get("ok") is False):
+                    findings.append({
+                        "agent": agent_id, "kind": "provenance_ambiguous",
+                        "detail": f"cites journal:{referenced} while that agent has no "
+                                  "validated report in this run - historical data is not "
+                                  "its current contribution"})
     if context_bias not in ("bullish", "bearish") and \
             any((r.get("payload") or {}).get("confidence") == "high" for r in reports.values()):
         findings.append({"agent": "red_team", "kind": "contradiction",
@@ -492,7 +509,7 @@ _CONDITION_FIELDS = {"invalidations": "invalidation",
                      "activation_conditions": "activation_condition"}
 
 
-def _group_conditions(supported: dict) -> dict[str, list[dict]]:
+def _group_conditions(context: dict, supported: dict) -> dict[str, list[dict]]:
     """Deduplicate and attribute conditions from validated reports only.
 
     Three collections are kept apart: structural invalidations, execution
@@ -505,6 +522,7 @@ def _group_conditions(supported: dict) -> dict[str, list[dict]]:
     """
     groups: dict[str, dict[str, dict]] = {kind: {} for kind in CONDITION_KINDS}
     order: dict[str, list[str]] = {kind: [] for kind in CONDITION_KINDS}
+    category = str(((context or {}).get("instrument") or {}).get("category") or "")
     for agent in list(ROLES) + [a for a in supported if a not in ROLES]:
         entry = supported.get(agent)
         if entry is None:
@@ -532,11 +550,19 @@ def _group_conditions(supported: dict) -> dict[str, list[dict]]:
                     continue
                 if is_sentinel(text):
                     continue
+                routing_reason = ""
                 if kind in ("execution_blocker", "activation_condition") and \
                         any(marker in text.lower() for marker in _NOT_APPLICABLE_MARKERS):
                     # Declared not applicable / informational only: it may
                     # never block execution or activate a setup.
                     kind = "not_applicable"
+                    routing_reason = "declared not applicable / informational only"
+                if category == "synthetic" and agent in ("macro_analyst", "news_analyst") and \
+                        kind in ("execution_blocker", "activation_condition"):
+                    # On a synthetic index, macro/news absence is not a
+                    # technical blocker: the category decides, not the wording.
+                    kind = "not_applicable"
+                    routing_reason = "synthetic instrument: macro/news cannot gate a technical setup"
                 key, levels, _direction = _invalidation_identity(text, level)
                 if not scenario:
                     if kind == "invalidation":
@@ -549,7 +575,8 @@ def _group_conditions(supported: dict) -> dict[str, list[dict]]:
                 if key not in bucket:
                     bucket[key] = {"kind": kind, "key": key, "text": text, "agents": [],
                                    "scenarios": [], "events": [], "levels": [],
-                                   "timeframes": [], "variants": []}
+                                   "timeframes": [], "variants": [],
+                                   "routing_reasons": [], "logic": [], "sequence": []}
                     order[kind].append(key)
                 group = bucket[key]
                 if agent not in group["agents"]:
@@ -568,12 +595,32 @@ def _group_conditions(supported: dict) -> dict[str, list[dict]]:
                         group["timeframes"].append(normalized)
                 if text not in group["variants"]:
                     group["variants"].append(text)
+                if routing_reason and routing_reason not in group["routing_reasons"]:
+                    group["routing_reasons"].append(routing_reason)
+                if isinstance(item, dict):
+                    logic = str(item.get("logic") or "").strip()
+                    if logic and logic not in group["logic"]:
+                        group["logic"].append(logic)
+                    if isinstance(item.get("sequence"), int):
+                        group["sequence"].append(item["sequence"])
     for kind in CONDITION_KINDS:
         for key in order[kind]:
             group = groups[kind][key]
             real = [s for s in group["scenarios"] if s != "unspecified"]
             group["scenarios"] = real or ["unspecified"]
+            # "unspecified" is honest: a flat list is not a conjunction.
+            group["logic"] = group["logic"] or ["unspecified"]
+            group["sequence"] = min(group["sequence"]) if group["sequence"] else None
     return {kind: [groups[kind][key] for key in order[kind]] for kind in CONDITION_KINDS}
+
+
+def _debate_status(mtf: dict, supported: dict) -> str:
+    """How complete the deliberation is - a valid Synthesizer answer is not proof."""
+    if not mtf or not mtf.get("verdict"):
+        return "insufficient_context"
+    required = ("bull_researcher", "bear_researcher", "red_team")
+    return "complete_debate" if all(agent in supported for agent in required) \
+        else "partial_debate"
 
 
 def _report_ok(entry) -> bool:
@@ -653,7 +700,10 @@ def _agent_trace(reports: dict) -> list[dict]:
         }
         # Provenance of the reports this agent was re-planned with, when the
         # host sent it. Absent means unknown, not "no prior reports".
-        for key in ("prior_agents_received", "prior_reports_count", "replanning_status"):
+        for key in ("prior_agents_received", "prior_reports_count", "prior_parseable_agents",
+                    "prior_unusable_agents", "replanning_status", "prompt_tokens",
+                    "completion_tokens", "total_tokens", "finish_reason", "response_empty",
+                    "repair"):
             if key in execution:
                 row[key] = execution[key]
         trace.append(row)
@@ -691,7 +741,7 @@ def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> d
     else:
         conclusion = "WAIT"
 
-    conditions = _group_conditions(supported)
+    conditions = _group_conditions(context, supported)
     bull_case = list(((supported.get("bull_researcher") or {}).get("payload") or {}).get("findings", []))
     bear_case = list(((supported.get("bear_researcher") or {}).get("payload") or {}).get("findings", []))
     htf_bias = mtf.get("bias")
@@ -707,6 +757,7 @@ def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> d
         "bear_case_kind": declared_kind("bear_researcher"),
         "source": "declared by the agent; the engine never infers it from wording",
     }
+    debate_status = _debate_status(mtf, supported)
 
     annotated_findings = []
     for finding in red_team_findings:
@@ -722,6 +773,9 @@ def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> d
         "engine_version": ENGINE_VERSION,
         "engine_verdict": engine_verdict,
         "ai_conclusion": conclusion,
+        # complete_debate only when Bull, Bear and Red Team all have a
+        # validated report; a valid Synthesizer answer alone proves nothing.
+        "debate_status": debate_status,
         "context_status": (mtf.get("context") or {}).get("status"),
         "setup_status": (mtf.get("setup") or {}).get("status"),
         "execution_status": (mtf.get("execution") or {}).get("status"),

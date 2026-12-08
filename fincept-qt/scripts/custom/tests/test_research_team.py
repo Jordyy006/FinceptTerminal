@@ -449,6 +449,79 @@ def test_attempts_and_meta_availability_are_measured():
     assert trace["red_team"]["meta_available"] is True
 
 
+def test_debate_status_reports_real_completeness():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    assert synthesize(ctx(), reports, [])["debate_status"] == "complete_debate"
+    for missing in ("bull_researcher", "bear_researcher", "red_team"):
+        partial = dict(reports)
+        partial.pop(missing)
+        assert synthesize(ctx(), partial, [])["debate_status"] == "partial_debate", missing
+    no_mtf = ctx()
+    no_mtf["smc"] = {}
+    assert synthesize(no_mtf, reports, [])["debate_status"] == "insufficient_context"
+
+
+def test_parse_error_reports_position():
+    from research_team import parse_agent_json
+
+    payload, error = parse_agent_json('{"agent": "bull_researcher", "findings": [}')
+    assert payload is None
+    assert "line" in error and "column" in error and "char" in error, error
+    assert parse_agent_json("")[1] == "empty answer"
+
+
+def test_synthetic_macro_news_cannot_gate_execution():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["macro_analyst"]["payload"]["activation_conditions"] = [
+        "Add applicable macro data to authorize the setup."]
+    reports["news_analyst"]["payload"]["execution_blockers"] = [
+        "Provide a timestamped news catalyst."]
+    synthetic = synthesize(ctx(macro_na=True), reports, [])
+    assert synthetic["activation_conditions"] == []
+    assert synthetic["execution_blockers"] == []
+    reasons = [reason
+               for group in synthetic["other_conditions_grouped"]["not_applicable"]
+               for reason in group["routing_reasons"]]
+    assert any("synthetic" in reason for reason in reasons), reasons
+    # On a non-synthetic instrument the same items stay execution conditions.
+    fx = synthesize(ctx(macro_na=False), reports, [])
+    assert fx["activation_conditions"] == ["Add applicable macro data to authorize the setup."]
+    assert fx["execution_blockers"] == ["Provide a timestamped news catalyst."]
+
+
+def test_structured_conditions_keep_logic_and_sequence():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["smc_analyst"]["payload"]["activation_conditions"] = [
+        {"event": "M5 CHoCH aligned with H4", "scenario": "execution_timing",
+         "logic": "all", "sequence": 2},
+        {"event": "M5 CHoCH aligned with H4", "scenario": "execution_timing",
+         "logic": "any", "sequence": 1}]
+    group = synthesize(ctx(), reports, [])["activation_conditions_grouped"][0]
+    assert set(group["logic"]) == {"all", "any"}
+    assert group["sequence"] == 1
+
+
+def test_condition_logic_and_sequence_are_validated():
+    bad_logic = report("smc_analyst", activation_conditions=[{"event": "x", "logic": "xor"}])
+    assert any("logic" in e for e in
+               validate_report(bad_logic, "smc_analyst", ctx())["errors"])
+    bad_sequence = report("smc_analyst", activation_conditions=[{"event": "x", "sequence": "first"}])
+    assert any("sequence" in e for e in
+               validate_report(bad_sequence, "smc_analyst", ctx())["errors"])
+
+
+def test_journal_reference_to_failed_agent_is_flagged():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["bear_researcher"] = {"payload": None,
+                                  "validation": {"ok": False, "errors": ["empty answer"]}}
+    reports["synthesizer"]["payload"]["evidence"] = [
+        {"claim": "bear view", "source": "journal:bear_researcher",
+         "timestamp": "2026-01-01T00:00:00Z"}]
+    findings = deterministic_red_team(ctx(), reports)
+    assert any(f["kind"] == "provenance_ambiguous" and f["agent"] == "synthesizer"
+               for f in findings), findings
+
+
 def test_trace_carries_prior_report_provenance():
     execution = {"status": "success",
                  "prior_agents_received": ["bull_researcher", "bear_researcher"],
