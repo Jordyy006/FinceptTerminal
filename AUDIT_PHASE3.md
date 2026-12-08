@@ -635,6 +635,54 @@ Suite complète : **208 tests Python verts**. Aucune modification du moteur
 SMC, du MTF ni du Validator ; `ai_conclusion` reste déterministe et ne peut
 jamais contredire `engine_verdict`.
 
+## 21. P3.12 - Contrat d'identité et diagnostic des rapports
+
+### 21.1 Vérification du code réellement exécuté (P0)
+
+Le résultat collé par l'utilisateur ne contenait ni `agent_trace`, ni
+`invalidations_grouped`, ni `failed_validation_agents`, et alimentait encore
+`bull_case` avec un rapport rejeté : c'est le comportement d'avant
+`47a2ca0`. Vérification par hash MD5 : `agent_engine.py`, `research_team.py`
+et `analyst.py` des dossiers `ci-47620782623` et `ci-47663281536` sont
+**identiques** au repo et contiennent `_agent_trace` / `invalidations_grouped`.
+Le JSON affiché provenait donc d'un run ou d'une session antérieurs à la
+synchronisation, pas du code déployé. Pour rendre cette vérification
+immédiate à l'avenir, `ENGINE_VERSION` est maintenant émis dans le plan
+(`research-plan`) et dans la décision (`engine_version`), en plus de
+`agent_trace` par rôle.
+
+### 21.2 Contrat d'identité (P1)
+
+- `agent_prompt()` inlinait le schéma générique (`"agent": "<one of the
+  roles>"`) sans jamais donner l'identifiant exact, alors que le Validator
+  exige une égalité stricte. Chaque prompt contient désormais :
+  `YOUR EXACT AGENT ID IS: <id>`, l'obligation de champ `agent` exact, et un
+  schéma individualisé (`agent_schema()`) avec `agent` et `role` remplis.
+- `validate_report()` affiche la valeur reçue :
+  `agent must be '<id>', received 'Bear Researcher'` ou `received <missing>`.
+  Aucune normalisation n'est appliquée : la correspondance reste stricte.
+
+### 21.3 Diagnostic des réponses (P1)
+
+`research-evaluate` renvoie pour chaque agent `{status, ok, errors}` avec
+`status ∈ success | validation_failed | parse_error | llm_error`, plus
+`raw_excerpt` (1000 caractères) pour une réponse non parsable et `error`
+pour un échec LLM. `reports` reste compatible (mêmes clés `ok`/`errors`).
+Cela permet de diagnostiquer Red Team ou tout autre agent sans deviner.
+
+### 21.4 Tests
+
+- `test_every_prompt_states_its_exact_identity` (les dix agents)
+- `test_agent_identity_error_shows_received_value` (valeur reçue, champ absent)
+- `test_evaluate_reports_expose_diagnostics` (parse_error + raw_excerpt,
+  validation_failed + valeur reçue, success)
+- `test_engine_version_is_reported_by_plan_and_decision`
+
+Suite complète : **211 tests Python verts**. Toujours aucune modification du
+moteur SMC/MTF/Validator. Les 211 tests prouvent les contrats couverts, pas
+que les dix modèles produisent des rapports conformes en conditions réelles :
+cela reste à démontrer par un run complet avec un provider LLM réel.
+
 ### 16.2 Architecture AgentService / LlmService - décision documentée
 
 L'écran appelle `LlmService::chat_streaming` agent par agent au lieu de passer

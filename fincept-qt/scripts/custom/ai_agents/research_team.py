@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from agent_engine import (AGENT_SPECS, ROLES, agent_prompt, cross_examine,
+from agent_engine import (AGENT_SPECS, ENGINE_VERSION, ROLES, agent_prompt, cross_examine,
                           deterministic_red_team, synthesize, validate_report)
 
 ANALYSIS_AGENTS = ("market_context", "smc_analyst", "quant_analyst", "macro_analyst", "news_analyst")
@@ -57,6 +57,7 @@ def plan_research(context: dict, agents=None, max_chars: int = 6000) -> dict:
     """Prompt plan without any model call (useful for the host and the CLI)."""
     agents = agents or ROLES
     return {
+        "engine_version": ENGINE_VERSION,
         "context_hash": context.get("context_hash"),
         "as_of": context.get("as_of"),
         "agents": [{"agent": agent, "messages": agent_prompt(agent, context, None, max_chars)}

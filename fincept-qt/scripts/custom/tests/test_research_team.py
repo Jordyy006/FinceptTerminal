@@ -84,6 +84,17 @@ def test_macro_prompt_carries_not_applicable():
     assert "NOT_APPLICABLE" in (messages[0]["content"] + messages[1]["content"])
 
 
+def test_every_prompt_states_its_exact_identity():
+    """Each of the ten prompts must name its own agent id, not a generic role."""
+    for agent in ROLES:
+        system = agent_prompt(agent, ctx())[0]["content"]
+        role = AGENT_SPECS[agent]["role"]
+        assert f"YOUR EXACT AGENT ID IS: {agent}" in system, agent
+        assert f'"agent": "{agent}"' in system, agent
+        assert f'"role": "{role}"' in system, agent
+        assert "<one of the roles>" not in system, agent
+
+
 # ---------------------------------------------------------------------------
 # Validation
 # ---------------------------------------------------------------------------
@@ -101,6 +112,11 @@ def test_structural_errors():
 
     wrong_agent = validate_report(report("smc_analyst"), "risk_analyst", ctx())
     assert any("agent must be" in e for e in wrong_agent["errors"])
+    assert any("received 'smc_analyst'" in e for e in wrong_agent["errors"]), wrong_agent
+    missing = report("smc_analyst")
+    missing.pop("agent")
+    missing_errors = validate_report(missing, "smc_analyst", ctx())["errors"]
+    assert any("received <missing>" in e for e in missing_errors), missing_errors
 
     no_evidence = validate_report(report("smc_analyst", evidence=[]), "smc_analyst", ctx())
     assert any("evidence" in e for e in no_evidence["errors"])
@@ -247,6 +263,13 @@ def test_synthesizer_annotates_red_team_findings_with_validation_state():
     assert annotated[0]["agent_validation_ok"] is False
     assert annotated[0]["agent_status"] == "validation_failed"
     assert "NOT_APPLICABLE" in annotated[0]["agent_validation_errors"][0]
+
+
+def test_engine_version_is_reported_by_plan_and_decision():
+    from agent_engine import ENGINE_VERSION
+
+    assert plan_research(ctx())["engine_version"] == ENGINE_VERSION
+    assert synthesize(ctx(), {}, [])["engine_version"] == ENGINE_VERSION
 
 
 def test_synthesizer_trace_marks_missing_agents_not_run():

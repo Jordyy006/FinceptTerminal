@@ -21,6 +21,11 @@ from __future__ import annotations
 import json
 import re
 
+# Bumped whenever the report contract changes: lets a run be matched to the
+# code that produced it (a stale script in an install folder is otherwise
+# indistinguishable from a fresh one).
+ENGINE_VERSION = "fincept-agent-engine/3.12"
+
 ROLES = ("market_context", "smc_analyst", "quant_analyst", "macro_analyst", "news_analyst",
          "bull_researcher", "bear_researcher", "risk_analyst", "red_team", "synthesizer")
 
@@ -135,6 +140,13 @@ def _bounded(value, max_chars: int) -> str:
     return text if len(text) <= max_chars else text[:max_chars] + "...[truncated]"
 
 
+def agent_schema(agent_id: str) -> dict:
+    """The output contract for one agent: shared schema + its exact identity."""
+    if agent_id not in AGENT_SPECS:
+        raise ValueError(f"unknown agent {agent_id}")
+    return {**OUTPUT_SCHEMA, "agent": agent_id, "role": AGENT_SPECS[agent_id]["role"]}
+
+
 def agent_prompt(agent_id: str, context: dict, prior_reports: dict | None = None,
                  max_chars: int = 6000) -> list[dict]:
     if agent_id not in AGENT_SPECS:
@@ -142,11 +154,15 @@ def agent_prompt(agent_id: str, context: dict, prior_reports: dict | None = None
     spec = AGENT_SPECS[agent_id]
     system = (
         f"You are the {spec['role']} of a multi-agent financial research team.\n"
+        f"YOUR EXACT AGENT ID IS: {agent_id}\n"
+        f'Your JSON field "agent" MUST be exactly "{agent_id}" - never the role name, '
+        "never another agent's id.\n"
+        f'Your JSON field "role" MUST be exactly "{spec["role"]}".\n'
         f"INSTRUCTIONS: {spec['instructions']}\n"
         f"RULES: {spec['rules']}\n"
         "The shared market snapshot is the only source of truth. Never invent data.\n"
         "Answer ONLY with one JSON object matching this schema:\n"
-        f"{json.dumps(OUTPUT_SCHEMA, ensure_ascii=False, indent=2)}\n"
+        f"{json.dumps(agent_schema(agent_id), ensure_ascii=False, indent=2)}\n"
         "Every finding needs an evidence entry (source + timestamp). If the data is "
         "insufficient, set insufficient_evidence=true rather than guessing."
     )
@@ -184,7 +200,13 @@ def validate_report(payload: dict, agent_id: str, context: dict) -> dict:
     if not isinstance(payload, dict):
         return {"ok": False, "errors": ["report is not a JSON object"]}
     if payload.get("agent") != agent_id:
-        errors.append(f"agent must be '{agent_id}'")
+        if "agent" not in payload:
+            shown = "<missing>"
+        else:
+            shown = repr(payload["agent"])
+            if len(shown) > 80:
+                shown = shown[:77] + "..."
+        errors.append(f"agent must be '{agent_id}', received {shown}")
     if not payload.get("role"):
         errors.append("role is required")
     if payload.get("confidence") not in ("low", "medium", "high"):
@@ -455,6 +477,7 @@ def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> d
         annotated_findings.append(item)
 
     return {
+        "engine_version": ENGINE_VERSION,
         "engine_verdict": engine_verdict,
         "ai_conclusion": conclusion,
         "context_status": (mtf.get("context") or {}).get("status"),

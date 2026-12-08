@@ -129,6 +129,31 @@ def test_evaluate_envelope_and_llm_error_trace():
     assert decision["bull_case"], decision  # the stub bull report passed validation
 
 
+def test_evaluate_reports_expose_diagnostics():
+    """Every report carries a status; parse errors keep a bounded raw excerpt."""
+    code, context = _call(["context", "--data", "-", "--as-of", END,
+                           "--category", "auto"], _frames_payload())
+    assert code == 0, context
+    context_path = _write(context)
+    wrong = json.loads(_raw_report("bear_researcher"))
+    wrong["agent"] = "Bear Researcher"
+    reports = {"market_context": "not json at all",
+               "bull_researcher": _raw_report("bull_researcher"),
+               "bear_researcher": json.dumps(wrong)}
+    code, evaluated = _call(["research-evaluate", "--context", "@" + context_path,
+                             "--reports", "@" + _write(reports)])
+    assert code == 0, evaluated
+    diag = evaluated["reports"]
+    assert diag["market_context"]["status"] == "parse_error"
+    assert "not json at all" in diag["market_context"]["raw_excerpt"]
+    assert diag["bull_researcher"]["status"] == "success"
+    assert diag["bull_researcher"]["ok"] is True
+    assert diag["bear_researcher"]["status"] == "validation_failed"
+    assert any("received 'Bear Researcher'" in e
+               for e in diag["bear_researcher"]["errors"]), diag["bear_researcher"]
+    assert evaluated["decision"]["engine_version"]
+
+
 def test_context_cli_refuses_explicit_mismatch():
     code, data = _call(["context", "--data", "-", "--instrument", "EURUSD",
                         "--category", "synthetic"], _frames_payload())

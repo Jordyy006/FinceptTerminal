@@ -400,7 +400,32 @@ def cmd_research_evaluate(args) -> dict:
             "red_team": findings,
             "cross_examination": cross,
             "agent_trace": decision["agent_trace"],
-            "reports": {agent: entry["validation"] for agent, entry in reports.items()}}
+            "reports": {agent: _report_diagnostic(entry) for agent, entry in reports.items()}}
+
+
+def _report_diagnostic(entry: dict) -> dict:
+    """Validation result + why it failed, with a bounded raw excerpt.
+
+    `ok`/`errors` stay at the top level so existing consumers keep working.
+    """
+    validation = dict(entry.get("validation") or {})
+    execution = entry.get("execution") or {}
+    if execution.get("status"):
+        status = execution["status"]
+    elif entry.get("error"):
+        status = "llm_error"
+    elif not isinstance(entry.get("payload"), dict):
+        status = "parse_error"
+    elif validation.get("ok") is False:
+        status = "validation_failed"
+    else:
+        status = "success"
+    diagnostic = {"status": status, **validation}
+    if entry.get("error"):
+        diagnostic["error"] = str(entry["error"])[:500]
+    if entry.get("raw_excerpt"):
+        diagnostic["raw_excerpt"] = str(entry["raw_excerpt"])[:1000]
+    return diagnostic
 
 
 def _session_payload(session):
