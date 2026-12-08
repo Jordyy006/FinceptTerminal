@@ -569,6 +569,72 @@ réussi était pris pour un échec Python, le flux s'arrêtait avant
   Python fonctionne avec l'exe actuel après redémarrage de l'application.
 - Premier run LLM réel toujours non exécuté dans cet environnement.
 
+## 20. P3.11 - Traçabilité des agents dans la synthèse
+
+### 20.1 Constat
+
+Un run réel affichait 7 agents dans `unsupported_agents` tout en citant
+`macro_analyst` dans `red_team_findings` et en produisant `bull_case` /
+`bear_case`. L'audit du code a confirmé trois défauts de construction de la
+synthèse (le moteur SMC/MTF et le verdict déterministe n'étaient pas en cause) :
+
+- `unsupported_agents` signifiait en réalité « agents en échec de
+  validation », sans distinction avec non-exécution ou erreur LLM ;
+- `synthesize()` consommait les `findings` de `bull_researcher` /
+  `bear_researcher` et les `invalidations` de **tous** les rapports, y
+  compris ceux rejetés par le validateur ;
+- les findings des équipes Red Team / cross-examination étaient émis sur
+  les payloads sans indiquer si le rapport visé avait passé la validation,
+  et aucune trace provider/modele/horodatage/retries n'existait côté
+  évaluation hôte.
+
+### 20.2 Correctifs Python (déployables dans les builds existants)
+
+- `synthesize()` ne nourrit `bull_case`, `bear_case` et `invalidations` que
+  des rapports parsés **et** validés (`ok`).
+- Les invalidations sont dédupliquées sur texte normalisé et regroupées
+  dans `invalidations_grouped` : `{text, agents, scenarios}` — les
+  scénarios sont ceux déclarés par l'agent auteur, jamais inventés.
+  La liste plate `invalidations` (dédupliquée) est conservée.
+- Chaque finding Red Team est annoté avec `agent_status`,
+  `agent_validation_ok` et `agent_validation_errors` de l'agent visé : un
+  finding sur un rapport rejeté reste visible mais traçable.
+- Nouveau champ `agent_trace` (un enregistrement par rôle) :
+  `agent_id, status (success|validation_failed|parse_error|llm_error|not_run),
+  validation_ok/errors, has_payload, findings_count, evidence_refs,
+  confidence, attempts, retry_count, provider, model, started_at,
+  completed_at, response_chars, error`.
+  Alias explicites ajoutés : `failed_validation_agents` (même liste que
+  l'ancien `unsupported_agents`, conservé), `supported_agents`,
+  `agents_not_run`.
+- `cmd_research_evaluate` accepte l'enveloppe
+  `{response, provider, model, started_at, completed_at, retry_count, error}`
+  en plus des formes historiques (texte brut, `{payload}`, objet nu) ; la
+  forme `{"error": ...}` seule devient un statut `llm_error` explicite au
+  lieu d'un faux échec de validation structurelle. `agent_trace` est aussi
+  exposé au niveau racine du résultat d'évaluation.
+
+### 20.3 Correctif C++ (prochain build)
+
+`AiResearchScreen` envoie désormais chaque réponse d'agent dans l'enveloppe
+ci-dessus (provider/modèle actifs au dispatch, horodatages UTC, nombre de
+retries réellement utilisés), au lieu du texte brut ou d'un objet
+`{error}` nu. Le Python reste compatible avec les anciennes formes, donc
+les builds déjà installés bénéficient de la trace sans provider/modèle
+jusqu'au rebuild.
+
+### 20.4 Tests
+
+- `test_synthesizer_ignores_failed_validation_reports`
+- `test_synthesizer_deduplicates_and_groups_invalidations`
+- `test_synthesizer_annotates_red_team_findings_with_validation_state`
+- `test_synthesizer_trace_marks_missing_agents_not_run`
+- `test_evaluate_envelope_and_llm_error_trace`
+
+Suite complète : **208 tests Python verts**. Aucune modification du moteur
+SMC, du MTF ni du Validator ; `ai_conclusion` reste déterministe et ne peut
+jamais contredire `engine_verdict`.
+
 ### 16.2 Architecture AgentService / LlmService - décision documentée
 
 L'écran appelle `LlmService::chat_streaming` agent par agent au lieu de passer

@@ -184,6 +184,82 @@ def test_synthesizer_insufficient_evidence_waits():
     assert result["ai_conclusion"] == "WAIT"
 
 
+def test_synthesizer_ignores_failed_validation_reports():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["bull_researcher"] = {
+        "payload": report("bull_researcher", findings=["UNSAFE bull claim"],
+                          invalidations=["loss of 4946.535"]),
+        "validation": {"ok": False,
+                       "errors": ["evidence needs claim, source and timestamp"]},
+    }
+    reports["bear_researcher"] = {
+        "payload": report("bear_researcher", findings=["bear case"],
+                          scenarios={"bullish": [], "bearish": ["local rejection"]},
+                          invalidations=["acceptance above 5012.948"]),
+        "validation": {"ok": True, "errors": []},
+    }
+    result = synthesize(ctx(verdict="CAUTION"), reports, [])
+    assert result["bull_case"] == []
+    assert result["bear_case"] == ["bear case"]
+    assert "bull_researcher" in result["failed_validation_agents"]
+    assert "bull_researcher" in result["unsupported_agents"]  # legacy alias
+    trace = {row["agent_id"]: row for row in result["agent_trace"]}
+    assert trace["bull_researcher"]["status"] == "validation_failed"
+    assert trace["bull_researcher"]["validation_errors"] == [
+        "evidence needs claim, source and timestamp"]
+    assert all("4946.535" not in text for text in result["invalidations"])
+
+
+def test_synthesizer_deduplicates_and_groups_invalidations():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["bull_researcher"]["payload"].update(
+        findings=["bull"], scenarios={"bullish": ["continuation"], "bearish": []},
+        invalidations=["Loss of 4946.535", "loss of 4946.535 "])
+    reports["risk_analyst"]["payload"].update(
+        findings=["risk"], scenarios={"bullish": ["continuation"], "bearish": []},
+        invalidations=["loss of 4946.535"])
+    reports["bear_researcher"]["payload"].update(
+        findings=["bear"], scenarios={"bullish": [], "bearish": ["local rejection"]},
+        invalidations=["acceptance above 5012.948"])
+    result = synthesize(ctx(), reports, [])
+    assert result["invalidations"].count("Loss of 4946.535") == 1
+    grouped = {g["text"]: g for g in result["invalidations_grouped"]}
+    assert grouped["Loss of 4946.535"]["agents"] == ["bull_researcher", "risk_analyst"]
+    assert grouped["Loss of 4946.535"]["scenarios"] == ["bullish"]
+    assert grouped["acceptance above 5012.948"]["agents"] == ["bear_researcher"]
+    assert grouped["acceptance above 5012.948"]["scenarios"] == ["bearish"]
+
+
+def test_synthesizer_annotates_red_team_findings_with_validation_state():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["macro_analyst"] = {
+        "payload": report("macro_analyst", confidence="high"),  # one evidence entry
+        "validation": {"ok": False,
+                       "errors": ["macro agent must answer NOT_APPLICABLE for a synthetic index"]},
+    }
+    findings = cross_examine(ctx(macro_na=True), reports)["findings"]
+    assert any(f.get("kind") == "overconfidence" and f.get("agent") == "macro_analyst"
+               for f in findings), findings
+    result = synthesize(ctx(macro_na=True), reports, findings)
+    annotated = [f for f in result["red_team_findings"]
+                 if f.get("kind") == "overconfidence" and f.get("agent") == "macro_analyst"]
+    assert annotated, result["red_team_findings"]
+    assert annotated[0]["agent_validation_ok"] is False
+    assert annotated[0]["agent_status"] == "validation_failed"
+    assert "NOT_APPLICABLE" in annotated[0]["agent_validation_errors"][0]
+
+
+def test_synthesizer_trace_marks_missing_agents_not_run():
+    reports = {"bull_researcher": {"payload": report("bull_researcher"),
+                                   "validation": {"ok": True}}}
+    result = synthesize(ctx(), reports, [])
+    trace = {row["agent_id"]: row for row in result["agent_trace"]}
+    assert set(trace) == set(ROLES)
+    assert trace["bull_researcher"]["status"] == "success"
+    assert trace["synthesizer"]["status"] == "not_run"
+    assert "synthesizer" in result["agents_not_run"]
+
+
 # ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------

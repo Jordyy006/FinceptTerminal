@@ -316,13 +316,95 @@ def cross_examine(context: dict, reports: dict) -> dict:
             "summary": {"findings": len(findings), "checked": len(checked)}}
 
 
+def _report_ok(entry) -> bool:
+    """A report may feed the decision only if it parsed AND passed validation."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("payload"), dict):
+        return False
+    validation = entry.get("validation")
+    return not (isinstance(validation, dict) and validation.get("ok") is False)
+
+
+def _agent_trace(reports: dict) -> list[dict]:
+    """One trace row per expected role.
+
+    Statuses: success / validation_failed / parse_error / llm_error / not_run.
+    Provider/model/timestamps/retry_count come from the entry's `execution`
+    metadata when the host provides it (AiResearchScreen envelope); they are
+    null on the library path and on hosts that send raw answers only.
+    """
+    reports = reports or {}
+    agents = list(ROLES) + [a for a in reports if a not in ROLES]
+    trace = []
+    for agent in agents:
+        entry = reports.get(agent)
+        execution = entry.get("execution") if isinstance(entry, dict) else None
+        execution = execution if isinstance(execution, dict) else {}
+        if entry is None:
+            status, validation_ok, errors, payload = "not_run", None, [], None
+        else:
+            payload = entry.get("payload")
+            validation = entry.get("validation") or {}
+            validation_ok = validation.get("ok") if isinstance(validation, dict) else None
+            errors = list(validation.get("errors") or []) if isinstance(validation, dict) else []
+            if execution.get("status"):
+                status = execution["status"]
+            elif entry.get("error") or execution.get("error"):
+                status = "llm_error"
+            elif not isinstance(payload, dict):
+                status = "parse_error"
+            elif validation_ok is False:
+                status = "validation_failed"
+            else:
+                status = "success"
+        evidence = payload.get("evidence") if isinstance(payload, dict) else None
+        attempts = execution.get("attempts", entry.get("attempts") if isinstance(entry, dict) else None)
+        if "retry_count" in execution:
+            retry_count = execution.get("retry_count")
+        elif isinstance(attempts, int) and attempts > 0:
+            retry_count = attempts - 1
+        else:
+            retry_count = None
+        trace.append({
+            "agent_id": agent,
+            "status": status,
+            "validation_ok": validation_ok,
+            "validation_errors": errors,
+            "has_payload": isinstance(payload, dict),
+            "findings_count": len(payload.get("findings") or []) if isinstance(payload, dict) else 0,
+            "evidence_refs": [str(e.get("source")) for e in (evidence or [])
+                              if isinstance(e, dict) and e.get("source")],
+            "confidence": payload.get("confidence") if isinstance(payload, dict) else None,
+            "attempts": attempts,
+            "retry_count": retry_count,
+            "provider": execution.get("provider"),
+            "model": execution.get("model"),
+            "started_at": execution.get("started_at"),
+            "completed_at": execution.get("completed_at"),
+            "response_chars": execution.get("response_chars"),
+            "error": execution.get("error") or (entry.get("error") if isinstance(entry, dict) else None) or "",
+        })
+    return trace
+
+
 def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> dict:
-    """Final DecisionReport. The engine verdict is copied, never recomputed."""
+    """Final DecisionReport. The engine verdict is copied, never recomputed.
+
+    Only reports that parsed AND passed validation feed bull_case/bear_case
+    and invalidations. A failed-validation agent is listed in
+    `failed_validation_agents` (kept as `unsupported_agents` for backward
+    compatibility) and traced in `agent_trace`; Red Team findings about it
+    stay visible but carry its validation state so they remain auditable
+    against the original payload.
+    """
+    reports = reports or {}
     mtf = (context or {}).get("smc", {}).get("mtf", {}) or {}
     engine_verdict = mtf.get("verdict", "REJECT")
     hard_blockers = [f for f in red_team_findings if f["kind"] in ("contradiction", "missing_data")]
+    trace = _agent_trace(reports)
+    trace_by_agent = {row["agent_id"]: row for row in trace}
+    supported = {name: entry for name, entry in reports.items() if _report_ok(entry)}
     insufficient = any(bool((entry.get("payload") or {}).get("insufficient_evidence"))
-                       for entry in reports.values())
+                       for entry in supported.values())
     failed_validation = [name for name, entry in reports.items()
                          if (entry.get("validation") or {}).get("ok") is False]
 
@@ -335,6 +417,43 @@ def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> d
     else:
         conclusion = "WAIT"
 
+    # Invalidations: deduplicate on normalized text, keep who said it and
+    # which of that agent's scenarios it voids. Scenario attribution comes
+    # from the reporting agent's own scenarios keys - never invented here.
+    groups: dict[str, dict] = {}
+    order: list[str] = []
+    for agent in list(ROLES) + [a for a in supported if a not in ROLES]:
+        entry = supported.get(agent)
+        if entry is None:
+            continue
+        payload = entry.get("payload") or {}
+        scenarios = payload.get("scenarios") if isinstance(payload.get("scenarios"), dict) else {}
+        scenario_keys = [k for k, v in scenarios.items() if isinstance(v, list) and v]
+        for inv in payload.get("invalidations") or []:
+            if not isinstance(inv, str) or not inv.strip():
+                continue
+            text = inv.strip()
+            key = " ".join(text.lower().split())
+            if key not in groups:
+                groups[key] = {"text": text, "agents": [], "scenarios": []}
+                order.append(key)
+            if agent not in groups[key]["agents"]:
+                groups[key]["agents"].append(agent)
+            for scenario in scenario_keys:
+                if scenario not in groups[key]["scenarios"]:
+                    groups[key]["scenarios"].append(scenario)
+    grouped_invalidations = [groups[key] for key in order]
+
+    annotated_findings = []
+    for finding in red_team_findings:
+        item = dict(finding)
+        row = trace_by_agent.get(item.get("agent"))
+        item["agent_status"] = row["status"] if row else None
+        item["agent_validation_ok"] = row["validation_ok"] if row else None
+        if row and row["validation_errors"]:
+            item["agent_validation_errors"] = row["validation_errors"]
+        annotated_findings.append(item)
+
     return {
         "engine_verdict": engine_verdict,
         "ai_conclusion": conclusion,
@@ -342,12 +461,19 @@ def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> d
         "setup_status": (mtf.get("setup") or {}).get("status"),
         "execution_status": (mtf.get("execution") or {}).get("status"),
         "bias": mtf.get("bias"),
-        "bull_case": [f for f in ((reports.get("bull_researcher") or {}).get("payload") or {}).get("findings", [])],
-        "bear_case": [f for f in ((reports.get("bear_researcher") or {}).get("payload") or {}).get("findings", [])],
-        "red_team_findings": red_team_findings,
-        "invalidations": list({inv for entry in reports.values()
-                               for inv in ((entry.get("payload") or {}).get("invalidations") or [])}),
+        "bull_case": list(((supported.get("bull_researcher") or {}).get("payload") or {}).get("findings", [])),
+        "bear_case": list(((supported.get("bear_researcher") or {}).get("payload") or {}).get("findings", [])),
+        "red_team_findings": annotated_findings,
+        "invalidations": [g["text"] for g in grouped_invalidations],
+        "invalidations_grouped": grouped_invalidations,
+        # Legacy name kept for consumers; it means validation failures, not
+        # "agent did not run" - see agent_trace / agents_not_run.
         "unsupported_agents": failed_validation,
+        "failed_validation_agents": failed_validation,
+        "supported_agents": [a for a in ROLES if a in supported] +
+                            [a for a in supported if a not in ROLES],
+        "agents_not_run": [row["agent_id"] for row in trace if row["status"] == "not_run"],
+        "agent_trace": trace,
         "insufficient_evidence": insufficient,
         "context_hash": context.get("context_hash"),
         "limitations": [

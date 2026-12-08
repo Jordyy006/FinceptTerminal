@@ -334,30 +334,72 @@ def cmd_research_validate(args) -> dict:
 
 
 def cmd_research_evaluate(args) -> dict:
-    """Host-facing: context + raw agent answers -> validation, Red Team, decision."""
+    """Host-facing: context + raw agent answers -> validation, Red Team, decision.
+
+    Accepted per-agent shapes (backward compatible):
+      * "raw text"                  - legacy host answer
+      * {"response": text, ...meta} - AiResearchScreen envelope (provider,
+                                      model, timestamps, retry_count)
+      * {"payload": {...}}          - already parsed report
+      * {"error": "..."}            - host LLM call failure for this agent
+      * {...report...}              - bare payload object
+    """
     context = _read_payload(args.context)
     raw = _read_payload(args.reports)
     if not isinstance(raw, dict):
         raise ValueError("--reports must be {agent: raw answer or payload}")
+    _META_KEYS = ("provider", "model", "started_at", "completed_at", "retry_count")
     reports = {}
     for agent, value in raw.items():
+        execution: dict = {}
+        response_text = ""
         if isinstance(value, str):
             payload, error = parse_agent_json(value)
+            response_text = value
+        elif isinstance(value, dict) and "response" in value:
+            response_text = str(value.get("response") or "")
+            execution = {k: value[k] for k in _META_KEYS if value.get(k) not in (None, "")}
+            if isinstance(value.get("attempts"), int):
+                execution["attempts"] = value["attempts"]
+            execution["response_chars"] = len(response_text)
+            llm_error = str(value.get("error") or "")
+            if llm_error and not response_text:
+                execution.update({"status": "llm_error", "error": llm_error})
+                reports[agent] = {"payload": None,
+                                  "validation": {"ok": False, "errors": [llm_error]},
+                                  "execution": execution, "error": llm_error}
+                continue
+            payload, error = parse_agent_json(response_text)
         elif isinstance(value, dict) and "payload" in value:
             payload, error = value.get("payload"), None
+        elif isinstance(value, dict) and set(value.keys()) == {"error"}:
+            llm_error = str(value.get("error") or "llm call failed")
+            reports[agent] = {"payload": None,
+                              "validation": {"ok": False, "errors": [llm_error]},
+                              "execution": {"status": "llm_error", "error": llm_error,
+                                            "response_chars": 0},
+                              "error": llm_error}
+            continue
         else:
             payload, error = value, None
         if not isinstance(payload, dict):
-            validation = {"ok": False, "errors": [error or "no JSON payload"]}
+            entry = {"payload": None,
+                     "validation": {"ok": False, "errors": [error or "no JSON payload"]}}
+            if response_text:
+                entry["raw_excerpt"] = response_text[:2000]
         else:
-            validation = validate_report(payload, agent, context)
-        reports[agent] = {"payload": payload, "validation": validation}
+            entry = {"payload": payload, "validation": validate_report(payload, agent, context)}
+        if execution:
+            entry["execution"] = execution
+        reports[agent] = entry
     red_team = deterministic_red_team(context, reports)
     cross = cross_examine(context, reports)
     findings = red_team + cross["findings"]
-    return {"decision": synthesize(context, reports, findings),
+    decision = synthesize(context, reports, findings)
+    return {"decision": decision,
             "red_team": findings,
             "cross_examination": cross,
+            "agent_trace": decision["agent_trace"],
             "reports": {agent: entry["validation"] for agent, entry in reports.items()}}
 
 

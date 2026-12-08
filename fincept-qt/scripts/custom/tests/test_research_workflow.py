@@ -95,6 +95,40 @@ def test_workspace_payload_has_no_null_error():
         assert missing.get("error") == "session not found", missing
 
 
+def test_evaluate_envelope_and_llm_error_trace():
+    """Host envelope meta is traced; bare {"error": ...} means llm_error."""
+    code, context = _call(["context", "--data", "-", "--as-of", END,
+                           "--category", "auto"], _frames_payload())
+    assert code == 0, context
+    context_path = _write(context)
+    reports = {agent: _raw_report(agent) for agent in
+               ("market_context", "news_analyst", "bull_researcher", "bear_researcher",
+                "risk_analyst", "red_team", "synthesizer")}
+    reports["quant_analyst"] = {"response": _raw_report("quant_analyst"),
+                                "provider": "stub-provider", "model": "stub-model",
+                                "retry_count": 1,
+                                "started_at": "2026-01-10T00:00:00Z",
+                                "completed_at": "2026-01-10T00:00:01Z", "error": ""}
+    reports["smc_analyst"] = {"error": "provider timeout"}
+    reports["macro_analyst"] = {"response": "", "error": "provider HTTP 503",
+                                "provider": "stub-provider", "model": "stub-model",
+                                "retry_count": 2}
+    reports_path = _write(reports)
+    code, evaluated = _call(["research-evaluate", "--context", "@" + context_path,
+                             "--reports", "@" + reports_path])
+    assert code == 0, evaluated
+    trace = {row["agent_id"]: row for row in evaluated["agent_trace"]}
+    assert trace["smc_analyst"]["status"] == "llm_error", trace["smc_analyst"]
+    assert trace["macro_analyst"]["status"] == "llm_error", trace["macro_analyst"]
+    assert trace["macro_analyst"]["retry_count"] == 2
+    assert trace["quant_analyst"]["status"] == "success", trace["quant_analyst"]
+    assert trace["quant_analyst"]["provider"] == "stub-provider"
+    assert trace["quant_analyst"]["retry_count"] == 1
+    decision = evaluated["decision"]
+    assert "smc_analyst" in decision["failed_validation_agents"]
+    assert decision["bull_case"], decision  # the stub bull report passed validation
+
+
 def test_context_cli_refuses_explicit_mismatch():
     code, data = _call(["context", "--data", "-", "--instrument", "EURUSD",
                         "--category", "synthetic"], _frames_payload())

@@ -6,6 +6,7 @@
 
 #include <QAbstractItemView>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QHBoxLayout>
@@ -418,6 +419,9 @@ void AiResearchScreen::start_next_agent() {
         user_message = QStringLiteral("Continue.");
 
     reply_buffer_.clear();
+    agent_started_at_ = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    llm_provider_ = ai_chat::LlmService::instance().active_provider();
+    llm_model_ = ai_chat::LlmService::instance().active_model();
     pending_session_ = QStringLiteral("research-%1").arg(
         QUuid::createUuid().toString(QUuid::WithoutBraces));
     if (agent_table_->item(agent_index_, 1))
@@ -476,15 +480,22 @@ void AiResearchScreen::on_llm_finished(const ai_chat::LlmResponse& response) {
         });
         return;
     }
+    const int retries_used = agent_retries_;
     agent_retries_ = 0;
 
-    if (!response.success) {
-        QJsonObject error;
-        error.insert(QStringLiteral("error"), response.error);
-        agent_answers_.insert(current_agent_, QJsonValue(error));
-    } else {
-        agent_answers_.insert(current_agent_, QJsonValue(reply_buffer_));
-    }
+    // Envelope (not raw text) so the Python trace can attribute provider,
+    // model, timing and retries to each agent; research-evaluate also
+    // accepts the legacy raw-string and {"error": ...} shapes.
+    QJsonObject envelope;
+    envelope.insert(QStringLiteral("response"), response.success ? reply_buffer_ : QString());
+    envelope.insert(QStringLiteral("provider"), llm_provider_);
+    envelope.insert(QStringLiteral("model"), llm_model_);
+    envelope.insert(QStringLiteral("started_at"), agent_started_at_);
+    envelope.insert(QStringLiteral("completed_at"),
+                    QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    envelope.insert(QStringLiteral("retry_count"), retries_used);
+    envelope.insert(QStringLiteral("error"), response.success ? QString() : response.error);
+    agent_answers_.insert(current_agent_, QJsonValue(envelope));
     if (agent_table_->item(agent_index_, 1))
         agent_table_->item(agent_index_, 1)->setText(response.success ? tr("done") : tr("error"));
     if (agent_table_->item(agent_index_, 2))
