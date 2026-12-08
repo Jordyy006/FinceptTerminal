@@ -24,7 +24,7 @@ import re
 # Bumped whenever the report contract changes: lets a run be matched to the
 # code that produced it (a stale script in an install folder is otherwise
 # indistinguishable from a fresh one).
-ENGINE_VERSION = "fincept-agent-engine/3.12"
+ENGINE_VERSION = "fincept-agent-engine/3.13"
 
 ROLES = ("market_context", "smc_analyst", "quant_analyst", "macro_analyst", "news_analyst",
          "bull_researcher", "bear_researcher", "risk_analyst", "red_team", "synthesizer")
@@ -36,12 +36,19 @@ OUTPUT_SCHEMA = {
     "evidence": [{"claim": "<what it supports>", "source": "<datahub:...|journal:...|mt5:...|gdelt:...|brvm:...>",
                   "timestamp": "<UTC ISO-8601>"}],
     "scenarios": {"bullish": ["..."], "bearish": ["..."]},
-    "invalidations": [{"scenario": "<the scenario this condition voids>",
+    "invalidations": [{"kind": "invalidation",
+                       "scenario": "<the scenario this condition voids>",
                        "event": "<what happens>", "level": "<price or null>",
                        "timeframe": "<H4|H1|M15|M5|M1|shared>"}],
+    "execution_blockers": ["<condition that currently blocks execution>"],
+    "activation_conditions": ["<condition that would enable the setup>"],
+    "case_kind": "correction|reversal|continuation|unclassified",
     "confidence": "low|medium|high",
     "insufficient_evidence": False,
 }
+
+CASE_KINDS = ("correction", "reversal", "continuation", "unclassified")
+CONDITION_KINDS = ("invalidation", "execution_blocker", "activation_condition")
 
 # Scenario taxonomy suggested to the agents for invalidation attribution.
 SCENARIO_TAXONOMY = ("bearish_continuation", "bearish_invalidation", "bullish_reversal",
@@ -78,9 +85,12 @@ AGENT_SPECS = {
     "quant_analyst": {
         "role": "Quant Analyst",
         "instructions": "Summarize only the statistics present in history_stats (journal or backtest results). "
-                        "If none are available, answer insufficient_evidence.",
+                        "If history_stats is unavailable or empty: set insufficient_evidence=true, cite NO "
+                        "statistic (no win rate, profit factor, probability or percentage), and report only "
+                        "what is actually observable in the allowed data.",
         "rules": "Never invent a probability, win rate or profit factor. Never present an unvalidated "
-                 "backtest as established performance.",
+                 "backtest as established performance. An unavailable history is a valid answer, not a gap "
+                 "to fill.",
         "allowed_data": ["instrument", "as_of", "history_stats"],
     },
     "macro_analyst": {
@@ -99,14 +109,20 @@ AGENT_SPECS = {
     },
     "bull_researcher": {
         "role": "Bull Researcher",
-        "instructions": "Build the strongest honest bullish case, then say what would falsify it.",
-        "rules": "Use only the available data. If the engine verdict is bearish, argue a correction, not a trend change.",
+        "instructions": "Build the strongest honest bullish case, then say what would falsify it. "
+                        "Declare case_kind explicitly: correction (counter-move inside a bearish structure), "
+                        "reversal (confirmed structural turn), continuation or unclassified.",
+        "rules": "Use only the available data. If the engine verdict is bearish, a counter-move is a "
+                 "correction unless you can show confirmed structural evidence for a reversal. "
+                 "case_kind is mandatory and must not be inferred from a single word.",
         "allowed_data": ["instrument", "as_of", "smc.mtf", "zones", "events", "history_stats"],
     },
     "bear_researcher": {
         "role": "Bear Researcher",
-        "instructions": "Build the strongest honest bearish case AND attack the bull case: why could it fail?",
-        "rules": "Quote the evidence you attack. No invented numbers.",
+        "instructions": "Build the strongest honest bearish case AND attack the bull case: why could it fail? "
+                        "Declare case_kind explicitly: continuation, reversal, correction or unclassified.",
+        "rules": "Quote the evidence you attack. No invented numbers. case_kind is mandatory and describes "
+                 "your own case, not the bull's.",
         "allowed_data": ["instrument", "as_of", "smc.mtf", "zones", "events", "history_stats"],
     },
     "risk_analyst": {
@@ -244,22 +260,34 @@ def validate_report(payload: dict, agent_id: str, context: dict) -> dict:
             errors.append(err)
     elif not payload.get("insufficient_evidence"):
         errors.append("an empty findings list requires insufficient_evidence=true")
-    for key in ("scenarios", "invalidations"):
-        if key in payload and not isinstance(payload[key], (dict, list)):
-            errors.append(f"{key} has the wrong type")
-    if isinstance(payload.get("invalidations"), list):
-        for inv in payload["invalidations"]:
-            if isinstance(inv, str):
-                if is_sentinel(inv):
-                    errors.append("an invalidation may not be a sentinel value")
+    if "scenarios" in payload and not isinstance(payload["scenarios"], (dict, list)):
+        errors.append("scenarios has the wrong type")
+    for field in ("invalidations", "execution_blockers", "activation_conditions"):
+        value = payload.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, list):
+            errors.append(f"{field} must be a list")
+            continue
+        for item in value:
+            if isinstance(item, str):
+                if is_sentinel(item):
+                    errors.append(f"{field}: a sentinel value is not a condition")
                 continue
-            if not isinstance(inv, dict):
-                errors.append("each invalidation must be a string or an object")
+            if not isinstance(item, dict):
+                errors.append(f"{field}: each entry must be a string or an object")
                 continue
-            if not inv.get("scenario"):
+            if item.get("kind") and item["kind"] not in CONDITION_KINDS:
+                errors.append(f"{field}: unknown kind {item['kind']}")
+            if field == "invalidations" and not item.get("kind") and not item.get("scenario"):
                 errors.append("an invalidation object needs a scenario")
-            if not (inv.get("event") or inv.get("level")):
-                errors.append("an invalidation object needs an event or a level")
+            if not (item.get("event") or item.get("level")):
+                errors.append(f"{field}: an object needs an event or a level")
+    case_kind = payload.get("case_kind")
+    if case_kind is not None and case_kind not in CASE_KINDS:
+        errors.append("case_kind must be correction|reversal|continuation|unclassified")
+    if agent_id in ("bull_researcher", "bear_researcher") and not case_kind:
+        errors.append("case_kind is required for the debate agents")
     if "engine_verdict_override" in payload:
         errors.append("an agent may not override the engine verdict")
 
@@ -377,35 +405,48 @@ def cross_examine(context: dict, reports: dict) -> dict:
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 _DIRECTION = re.compile(r"\b(above|over|below|under)\b", re.I)
+_TIMEFRAME_TOKEN = re.compile(r"\b(?:H|M|D|W)\d{1,3}\b", re.I)
 
 
-def _invalidation_identity(text: str) -> tuple[str, list[str], str | None]:
-    """Canonical identity of an invalidation condition.
+def _invalidation_identity(text: str, level=None) -> tuple[str, list[str], str | None]:
+    """Canonical identity of a condition.
 
-    Paraphrases of one event ("Break above 69884.22", "Close above
-    protected_level 69884.22", "Bearish scenario voided by a break above
-    69884.22") share their levels and direction, so they collapse to one
-    key. A text without a level keeps its normalized wording: merging it
-    with another level-less sentence would be a guess.
+    Timeframe tokens (H4, M15, M1) are removed before number extraction so
+    they are never read as prices. A structured `level` is the price source:
+    the event text only describes the condition. Paraphrases of one level
+    and direction ("Break above 69884.22", "Close above 69884.22") collapse
+    to one key; a text with no level keeps its normalized wording.
     """
-    levels = sorted({number.replace(",", ".") for number in _NUMBER.findall(text)})
-    match = _DIRECTION.search(text)
+    cleaned = _TIMEFRAME_TOKEN.sub(" ", text)
+    if level not in (None, ""):
+        levels = [str(level).replace(",", ".")]
+    else:
+        levels = sorted({number.replace(",", ".") for number in _NUMBER.findall(cleaned)})
+    match = _DIRECTION.search(cleaned)
     direction = match.group(1).lower() if match else None
-    if levels and direction:
-        return f"{direction}:{','.join(levels)}", levels, direction
-    return "text:" + " ".join(text.lower().split()), levels, direction
+    if levels:
+        return f"{direction or 'level'}:{','.join(levels)}", levels, direction
+    return "text:" + " ".join(cleaned.lower().split()), levels, direction
 
 
-def _group_invalidations(supported: dict) -> list[dict]:
-    """Deduplicate and attribute invalidations from validated reports only.
+_CONDITION_FIELDS = {"invalidations": "invalidation",
+                     "execution_blockers": "execution_blocker",
+                     "activation_conditions": "activation_condition"}
 
-    Scenario attribution precedence: the object's explicit `scenario`,
-    else the agent's single declared scenario, else `unspecified`. An agent
+
+def _group_conditions(supported: dict) -> dict[str, list[dict]]:
+    """Deduplicate and attribute conditions from validated reports only.
+
+    Three collections are kept apart: structural invalidations, execution
+    blockers and activation conditions. An entry may be routed explicitly by
+    its `kind`. Scenario attribution precedence: the object's explicit
+    `scenario`, else the agent's single declared scenario, else
+    `execution_timing` for blockers and `unspecified` otherwise. An agent
     that declared both bullish and bearish scenarios never gets its string
     invalidations attached to both.
     """
-    groups: dict[str, dict] = {}
-    order: list[str] = []
+    groups: dict[str, dict[str, dict]] = {kind: {} for kind in CONDITION_KINDS}
+    order: dict[str, list[str]] = {kind: [] for kind in CONDITION_KINDS}
     for agent in list(ROLES) + [a for a in supported if a not in ROLES]:
         entry = supported.get(agent)
         if entry is None:
@@ -413,67 +454,59 @@ def _group_invalidations(supported: dict) -> list[dict]:
         payload = entry.get("payload") or {}
         scenarios = payload.get("scenarios") if isinstance(payload.get("scenarios"), dict) else {}
         scenario_keys = [k for k, v in scenarios.items() if isinstance(v, list) and v]
-        for inv in payload.get("invalidations") or []:
-            level = timeframe = event = None
-            scenario = ""
-            if isinstance(inv, dict):
-                text = str(inv.get("event") or inv.get("level") or "").strip()
-                scenario = str(inv.get("scenario") or "").strip()
-                event = str(inv.get("event") or "").strip() or None
-                level = inv.get("level")
-                timeframe = str(inv.get("timeframe") or "").strip() or None
-            elif isinstance(inv, str):
-                text = inv.strip()
-            else:
-                continue
-            if is_sentinel(text):
-                continue
-            # A structured level belongs to the identity even when the event
-            # wording does not repeat the number.
-            identity_text = text if level in (None, "") else f"{text} {level}"
-            key, levels, _direction = _invalidation_identity(identity_text)
-            if not scenario:
-                scenario = scenario_keys[0] if len(scenario_keys) == 1 else "unspecified"
-            if key not in groups:
-                groups[key] = {"key": key, "text": text, "agents": [], "scenarios": [],
-                               "events": [], "levels": [], "timeframes": [], "variants": []}
-                order.append(key)
-            group = groups[key]
-            if agent not in group["agents"]:
-                group["agents"].append(agent)
-            if scenario not in group["scenarios"]:
-                group["scenarios"].append(scenario)
-            if event and event not in group["events"]:
-                group["events"].append(event)
-            for value in ([level] if level not in (None, "") else []) + levels:
-                text_level = str(value)
-                if text_level not in group["levels"]:
-                    group["levels"].append(text_level)
-            if timeframe and timeframe not in group["timeframes"]:
-                group["timeframes"].append(timeframe)
-            if text not in group["variants"]:
-                group["variants"].append(text)
-    grouped = []
-    for key in order:
-        group = groups[key]
-        real = [s for s in group["scenarios"] if s != "unspecified"]
-        group["scenarios"] = real or ["unspecified"]
-        grouped.append(group)
-    return grouped
-
-
-def _case_kind(findings: list, direction: str) -> str:
-    """Label a case from the agent's own wording - never a new claim."""
-    text = " ".join(str(f) for f in findings or []).lower()
-    if not text:
-        return "empty"
-    if any(word in text for word in ("reversal", "reverse", "turnaround")):
-        return "reversal"
-    if direction == "bullish" and any(word in text for word in ("correction", "corrective", "retrace")):
-        return "correction"
-    if direction == "bearish" and any(word in text for word in ("continuation", "continue", "resume")):
-        return "continuation"
-    return "unclassified"
+        for field, default_kind in _CONDITION_FIELDS.items():
+            for item in payload.get(field) or []:
+                level = timeframe = event = None
+                scenario = ""
+                kind = default_kind
+                if isinstance(item, dict):
+                    text = str(item.get("event") or item.get("level") or "").strip()
+                    scenario = str(item.get("scenario") or "").strip()
+                    event = str(item.get("event") or "").strip() or None
+                    level = item.get("level")
+                    timeframe = str(item.get("timeframe") or "").strip() or None
+                    declared = str(item.get("kind") or "").strip()
+                    if declared in CONDITION_KINDS:
+                        kind = declared
+                elif isinstance(item, str):
+                    text = item.strip()
+                else:
+                    continue
+                if is_sentinel(text):
+                    continue
+                key, levels, _direction = _invalidation_identity(text, level)
+                if not scenario:
+                    if kind != "invalidation":
+                        scenario = "execution_timing"
+                    else:
+                        scenario = scenario_keys[0] if len(scenario_keys) == 1 else "unspecified"
+                bucket = groups[kind]
+                if key not in bucket:
+                    bucket[key] = {"kind": kind, "key": key, "text": text, "agents": [],
+                                   "scenarios": [], "events": [], "levels": [],
+                                   "timeframes": [], "variants": []}
+                    order[kind].append(key)
+                group = bucket[key]
+                if agent not in group["agents"]:
+                    group["agents"].append(agent)
+                if scenario not in group["scenarios"]:
+                    group["scenarios"].append(scenario)
+                if event and event not in group["events"]:
+                    group["events"].append(event)
+                for value in ([level] if level not in (None, "") else []) + levels:
+                    text_level = str(value)
+                    if text_level not in group["levels"]:
+                        group["levels"].append(text_level)
+                if timeframe and timeframe not in group["timeframes"]:
+                    group["timeframes"].append(timeframe)
+                if text not in group["variants"]:
+                    group["variants"].append(text)
+    for kind in CONDITION_KINDS:
+        for key in order[kind]:
+            group = groups[kind][key]
+            real = [s for s in group["scenarios"] if s != "unspecified"]
+            group["scenarios"] = real or ["unspecified"]
+    return {kind: [groups[kind][key] for key in order[kind]] for kind in CONDITION_KINDS}
 
 
 def _report_ok(entry) -> bool:
@@ -524,7 +557,7 @@ def _agent_trace(reports: dict) -> list[dict]:
             retry_count = attempts - 1
         else:
             retry_count = None
-        trace.append({
+        row = {
             "agent_id": agent,
             "status": status,
             # False means the host did not send provider/model/timestamps:
@@ -537,6 +570,7 @@ def _agent_trace(reports: dict) -> list[dict]:
             "evidence_refs": [str(e.get("source")) for e in (evidence or [])
                               if isinstance(e, dict) and e.get("source")],
             "confidence": payload.get("confidence") if isinstance(payload, dict) else None,
+            "case_kind": payload.get("case_kind") if isinstance(payload, dict) else None,
             "attempts": attempts,
             "retry_count": retry_count,
             "provider": execution.get("provider"),
@@ -545,7 +579,13 @@ def _agent_trace(reports: dict) -> list[dict]:
             "completed_at": execution.get("completed_at"),
             "response_chars": execution.get("response_chars"),
             "error": execution.get("error") or (entry.get("error") if isinstance(entry, dict) else None) or "",
-        })
+        }
+        # Provenance of the reports this agent was re-planned with, when the
+        # host sent it. Absent means unknown, not "no prior reports".
+        for key in ("prior_agents_received", "prior_reports_count", "replanning_status"):
+            if key in execution:
+                row[key] = execution[key]
+        trace.append(row)
     return trace
 
 
@@ -580,15 +620,21 @@ def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> d
     else:
         conclusion = "WAIT"
 
-    grouped_invalidations = _group_invalidations(supported)
+    conditions = _group_conditions(supported)
     bull_case = list(((supported.get("bull_researcher") or {}).get("payload") or {}).get("findings", []))
     bear_case = list(((supported.get("bear_researcher") or {}).get("payload") or {}).get("findings", []))
     htf_bias = mtf.get("bias")
+
+    def declared_kind(agent: str) -> str:
+        if agent not in supported:
+            return "unavailable"
+        return str((supported[agent].get("payload") or {}).get("case_kind") or "unclassified")
+
     case_framing = {
         "htf_bias": htf_bias,
-        "bull_case_kind": _case_kind(bull_case, "bullish"),
-        "bear_case_kind": _case_kind(bear_case, "bearish"),
-        "note": "Kinds are derived from the agents' own wording; the engine asserts no reversal.",
+        "bull_case_kind": declared_kind("bull_researcher"),
+        "bear_case_kind": declared_kind("bear_researcher"),
+        "source": "declared by the agent; the engine never infers it from wording",
     }
 
     annotated_findings = []
@@ -613,8 +659,12 @@ def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> d
         "bear_case": bear_case,
         "case_framing": case_framing,
         "red_team_findings": annotated_findings,
-        "invalidations": [g["text"] for g in grouped_invalidations],
-        "invalidations_grouped": grouped_invalidations,
+        "invalidations": [g["text"] for g in conditions["invalidation"]],
+        "invalidations_grouped": conditions["invalidation"],
+        "execution_blockers": [g["text"] for g in conditions["execution_blocker"]],
+        "execution_blockers_grouped": conditions["execution_blocker"],
+        "activation_conditions": [g["text"] for g in conditions["activation_condition"]],
+        "activation_conditions_grouped": conditions["activation_condition"],
         # Legacy name kept for consumers; it means validation failures, not
         # "agent did not run" - see agent_trace / agents_not_run.
         "unsupported_agents": failed_validation,

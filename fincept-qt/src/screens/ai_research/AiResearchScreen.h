@@ -87,6 +87,8 @@ class AiResearchScreen : public QWidget {
     QString llm_provider_;
     QString llm_model_;
     QString agent_started_at_;
+    QStringList current_prior_agents_;
+    QString current_replanning_status_;
     QString context_path_;
     QString session_id_;
     QStringList diagnostic_lines_;

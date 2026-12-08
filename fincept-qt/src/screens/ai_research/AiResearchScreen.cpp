@@ -415,7 +415,11 @@ void AiResearchScreen::start_next_agent() {
     }
     const QJsonObject entry = agent_prompts_.at(agent_index_).toObject();
     const QString agent = entry.value("agent").toString();
+    current_prior_agents_.clear();
+    current_replanning_status_.clear();
     if (prior_agents_.contains(agent) && !agent_answers_.isEmpty()) {
+        current_prior_agents_ = agent_answers_.keys();
+        current_replanning_status_ = QStringLiteral("pending");
         // Re-plan this agent with the reports already produced: the Red Team
         // must audit real answers, not a plan built before they existed.
         const QString prior_path = temp_json(agent_answers_);
@@ -426,13 +430,16 @@ void AiResearchScreen::start_next_agent() {
                     [this, agent, entry](const QJsonObject& plan) {
                         const QJsonArray agents = plan.value("agents").toArray();
                         if (agents.isEmpty()) {
+                            current_replanning_status_ = QStringLiteral("empty_plan");
                             set_status(tr("%1: empty prior plan - static prompt used.").arg(agent));
                             dispatch_agent(agent, entry.value("messages").toArray());
                             return;
                         }
+                        current_replanning_status_ = QStringLiteral("success");
                         dispatch_agent(agent, agents.at(0).toObject().value("messages").toArray());
                     },
                     [this, agent, entry](const QString& error) {
+                        current_replanning_status_ = QStringLiteral("fallback");
                         set_status(tr("%1: prior reports unavailable (%2) - static prompt used.")
                                        .arg(agent, error.left(120)));
                         dispatch_agent(agent, entry.value("messages").toArray());
@@ -536,6 +543,12 @@ void AiResearchScreen::on_llm_finished(const ai_chat::LlmResponse& response) {
                     QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     envelope.insert(QStringLiteral("retry_count"), retries_used);
     envelope.insert(QStringLiteral("error"), response.success ? QString() : response.error);
+    if (!current_prior_agents_.isEmpty()) {
+        envelope.insert(QStringLiteral("prior_agents_received"),
+                        QJsonArray::fromStringList(current_prior_agents_));
+        envelope.insert(QStringLiteral("prior_reports_count"), current_prior_agents_.size());
+        envelope.insert(QStringLiteral("replanning_status"), current_replanning_status_);
+    }
     agent_answers_.insert(current_agent_, QJsonValue(envelope));
     if (agent_table_->item(agent_index_, 1))
         agent_table_->item(agent_index_, 1)->setText(response.success ? tr("done") : tr("error"));

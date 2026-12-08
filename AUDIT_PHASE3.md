@@ -760,6 +760,61 @@ Suite complète : **218 tests Python verts**. Aucun run CI lancé. Le C++ de
 re-planification et d'enveloppe n'entre dans l'exe qu'au prochain build
 Windows ; les scripts Python sont déployables immédiatement.
 
+## 23. P3.13.1 - Correctif ciblé après le premier run réel
+
+### 23.1 Version
+
+`ENGINE_VERSION = fincept-agent-engine/3.13` : un résultat se distingue
+désormais de la révision précédente sans ambiguïté.
+
+### 23.2 Niveaux de prix
+
+- Les jetons de timeframe (`H4`, `H1`, `M15`, `M5`, `M1`, `D1`, `W1`) sont
+  retirés avant l'extraction numérique : `H4 closes below 120990.49` donne
+  le niveau `120990.49`, plus jamais `4`.
+- Pour une invalidation structurée, `level` est la source du prix ; le texte
+  `event` ne sert plus qu'à décrire la condition et à déterminer la
+  direction (`above`/`below`).
+
+### 23.3 Trois collections distinctes
+
+`invalidations`, `execution_blockers` et `activation_conditions` sont
+désormais des champs séparés du contrat, du rapport de décision et du
+groupement (`*_grouped`). Une entrée peut aussi être routée par son `kind`
+(`invalidation|execution_blocker|activation_condition`). Les blockers sans
+scénario explicite prennent `execution_timing`. Les anciennes chaînes restent
+dans `invalidations` : rien n'est reclassé par devinette.
+
+### 23.4 Quant Analyst
+
+Le prompt impose : si `history_stats` est indisponible ou vide, alors
+`insufficient_evidence=true`, aucune statistique citée (pas de win rate,
+profit factor, probabilité ni pourcentage), et seules les observations réellement
+accessibles sont rapportées. Le validateur le vérifiait déjà ; le contrat le
+dit maintenant.
+
+### 23.5 case_kind déclaré
+
+`case_kind ∈ correction|reversal|continuation|unclassified` fait partie du
+schéma. Il est obligatoire pour `bull_researcher` et `bear_researcher`. Le
+moteur ne le devine plus à partir de mots : `case_framing` recopie la
+déclaration (ou `unavailable` si le rapport n'a pas été validé).
+
+### 23.6 Provenance des rapports antérieurs
+
+Quand l'écran re-planifie un agent avec les réponses précédentes, l'enveloppe
+porte `prior_agents_received`, `prior_reports_count` et `replanning_status`
+(`pending|success|fallback|empty_plan`), reprises dans `agent_trace`.
+`meta_available=false` reste la marque honnête d'un hôte qui n'envoie pas
+provider/modèle/horodatages.
+
+### 23.7 Tests
+
+Sept nouveaux tests (identité des niveaux, niveau structuré, séparation des
+trois collections, prompt Quant, case_kind obligatoire, provenance prior,
+case_framing déclaré). Suite complète : **224 tests Python verts**. Aucun
+changement SMC/MTF/Validator.
+
 ### 16.2 Architecture AgentService / LlmService - décision documentée
 
 L'écran appelle `LlmService::chat_streaming` agent par agent au lieu de passer

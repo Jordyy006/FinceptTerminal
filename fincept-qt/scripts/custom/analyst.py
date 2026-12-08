@@ -353,7 +353,8 @@ def cmd_research_evaluate(args) -> dict:
     raw = _read_payload(args.reports)
     if not isinstance(raw, dict):
         raise ValueError("--reports must be {agent: raw answer or payload}")
-    _META_KEYS = ("provider", "model", "started_at", "completed_at", "retry_count")
+    _META_KEYS = ("provider", "model", "started_at", "completed_at", "retry_count",
+                  "prior_agents_received", "prior_reports_count", "replanning_status")
     reports = {}
     for agent, value in raw.items():
         execution: dict = {}
@@ -430,6 +431,8 @@ def _report_diagnostic(entry: dict) -> dict:
         diagnostic["error"] = str(entry["error"])[:500]
     if entry.get("raw_excerpt"):
         diagnostic["raw_excerpt"] = str(entry["raw_excerpt"])[:1000]
+    if execution:
+        diagnostic["execution"] = execution
     return diagnostic
 
 

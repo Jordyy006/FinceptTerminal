@@ -50,6 +50,7 @@ def _raw_report(agent: str) -> str:
         "evidence": [{"claim": "structure", "source": "context:snapshot", "timestamp": END}],
         "scenarios": {"bullish": [], "bearish": []},
         "invalidations": [], "confidence": "low", "insufficient_evidence": False,
+        "case_kind": "unclassified",
     }
     if agent == "macro_analyst":
         payload["findings"] = ["NOT_APPLICABLE for a synthetic index"]

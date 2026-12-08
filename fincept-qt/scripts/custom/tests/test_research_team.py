@@ -36,6 +36,7 @@ def report(agent, **over):
                       "timestamp": "2026-01-01T00:00:00Z"}],
         "scenarios": {"bullish": [], "bearish": []},
         "invalidations": [], "confidence": "medium", "insufficient_evidence": False,
+        "case_kind": "unclassified",
     }
     base.update(over)
     return base
@@ -318,16 +319,84 @@ def test_plan_with_prior_feeds_other_reports_to_red_team():
     assert "bull_researcher" in user
 
 
-def test_case_framing_distinguishes_correction_and_continuation():
+def test_case_framing_uses_the_declared_case_kind():
     reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
-    reports["bull_researcher"]["payload"]["findings"] = [
-        "M5 CHoCH is a bullish correction inside the H4 bearish structure"]
-    reports["bear_researcher"]["payload"]["findings"] = [
-        "H4 bearish continuation while the protected level holds"]
+    reports["bull_researcher"]["payload"]["case_kind"] = "correction"
+    reports["bear_researcher"]["payload"]["case_kind"] = "continuation"
     result = synthesize(ctx(bias="bearish"), reports, [])
     assert result["case_framing"]["htf_bias"] == "bearish"
     assert result["case_framing"]["bull_case_kind"] == "correction"
     assert result["case_framing"]["bear_case_kind"] == "continuation"
+    assert "declared" in result["case_framing"]["source"]
+
+
+def test_case_kind_is_required_for_debate_agents():
+    missing = validate_report(report("bull_researcher", case_kind=None),
+                              "bull_researcher", ctx())
+    assert any("case_kind is required" in e for e in missing["errors"]), missing
+    invalid = validate_report(report("bear_researcher", case_kind="maybe"),
+                              "bear_researcher", ctx())
+    assert any("case_kind must be" in e for e in invalid["errors"]), invalid
+
+
+def test_level_identity_ignores_timeframe_digits():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["risk_analyst"]["payload"]["invalidations"] = [
+        "H4 closes below 120990.49", "H1 closes above 121516.87",
+        "M1/M5 reclaim above 121543.2"]
+    grouped = synthesize(ctx(), reports, [])["invalidations_grouped"]
+    by_text = {g["text"]: g for g in grouped}
+    assert by_text["H4 closes below 120990.49"]["levels"] == ["120990.49"]
+    assert by_text["H1 closes above 121516.87"]["levels"] == ["121516.87"]
+    assert by_text["M1/M5 reclaim above 121543.2"]["levels"] == ["121543.2"]
+    assert len(grouped) == 3, grouped
+
+
+def test_structured_level_is_the_price_source():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["smc_analyst"]["payload"]["invalidations"] = [
+        {"scenario": "bearish_invalidation", "event": "H4 closes above supply",
+         "level": 121408.09, "timeframe": "H4"}]
+    group = synthesize(ctx(), reports, [])["invalidations_grouped"][0]
+    assert group["levels"] == ["121408.09"], group
+    assert group["key"] == "above:121408.09", group
+
+
+def test_conditions_are_separated_into_three_collections():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["smc_analyst"]["payload"].update(
+        findings=["structure"],
+        invalidations=["Break below 100.0"],
+        execution_blockers=["M1 trigger direction continues to not match H4 context"],
+        activation_conditions=[{"event": "M5 reclaim above 101.0", "level": 101.0,
+                                "scenario": "execution_timing"}])
+    result = synthesize(ctx(), reports, [])
+    assert result["invalidations"] == ["Break below 100.0"]
+    assert result["execution_blockers"] == [
+        "M1 trigger direction continues to not match H4 context"]
+    assert result["activation_conditions"] == ["M5 reclaim above 101.0"]
+    assert all(g["kind"] == "invalidation" for g in result["invalidations_grouped"])
+    assert result["execution_blockers_grouped"][0]["scenarios"] == ["execution_timing"]
+    assert result["activation_conditions_grouped"][0]["scenarios"] == ["execution_timing"]
+
+
+def test_quant_prompt_requires_insufficient_evidence_without_history():
+    system = agent_prompt("quant_analyst", ctx(stats=False))[0]["content"]
+    assert "insufficient_evidence=true" in system
+    assert "cite NO statistic" in system
+
+
+def test_trace_carries_prior_report_provenance():
+    execution = {"status": "success",
+                 "prior_agents_received": ["bull_researcher", "bear_researcher"],
+                 "prior_reports_count": 2, "replanning_status": "success"}
+    reports = {"red_team": {"payload": report("red_team"), "validation": {"ok": True},
+                            "execution": execution}}
+    trace = {row["agent_id"]: row for row in synthesize(ctx(), reports, [])["agent_trace"]}
+    assert trace["red_team"]["prior_agents_received"] == ["bull_researcher", "bear_researcher"]
+    assert trace["red_team"]["prior_reports_count"] == 2
+    assert trace["red_team"]["replanning_status"] == "success"
+    assert "prior_agents_received" not in trace["smc_analyst"]
 
 
 def test_trace_reports_meta_availability():
