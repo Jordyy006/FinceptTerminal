@@ -39,9 +39,20 @@ const QStringList kTimeframes{QStringLiteral("H4"), QStringLiteral("H1"),
                               QStringLiteral("M15"), QStringLiteral("M5"),
                               QStringLiteral("M1")};
 constexpr int kAgentRetries = 2;
+constexpr int kParseRetries = 1; // a received but non-JSON answer gets one targeted retry
 
 QString short_id(const QString& id) {
     return id.left(8);
+}
+
+bool has_json_object(const QString& text) {
+    const int start = text.indexOf(QLatin1Char('{'));
+    const int end = text.lastIndexOf(QLatin1Char('}'));
+    if (start < 0 || end <= start)
+        return false;
+    QJsonParseError error{};
+    QJsonDocument::fromJson(text.mid(start, end - start + 1).toUtf8(), &error);
+    return error.error == QJsonParseError::NoError;
 }
 
 } // namespace
@@ -420,9 +431,30 @@ void AiResearchScreen::start_next_agent() {
     if (prior_agents_.contains(agent) && !agent_answers_.isEmpty()) {
         current_prior_agents_ = agent_answers_.keys();
         current_replanning_status_ = QStringLiteral("pending");
+        // Split the prior answers: usable JSON is given to the agent as
+        // material to audit, an empty/invalid answer only as a diagnosis -
+        // never as if it were an analytic conclusion.
+        current_prior_parseable_.clear();
+        current_prior_unusable_.clear();
+        QJsonObject prior;
+        for (auto it = agent_answers_.begin(); it != agent_answers_.end(); ++it) {
+            QJsonObject envelope = it.value().toObject();
+            const QString text = envelope.value(QStringLiteral("response")).toString();
+            const bool usable = envelope.value(QStringLiteral("error")).toString().isEmpty()
+                                && has_json_object(text);
+            envelope.insert(QStringLiteral("transport_status"),
+                            usable ? QStringLiteral("usable")
+                                   : (text.trimmed().isEmpty() ? QStringLiteral("empty")
+                                                              : QStringLiteral("invalid_json")));
+            if (usable)
+                current_prior_parseable_.append(it.key());
+            else
+                current_prior_unusable_.append(it.key());
+            prior.insert(it.key(), envelope);
+        }
         // Re-plan this agent with the reports already produced: the Red Team
         // must audit real answers, not a plan built before they existed.
-        const QString prior_path = temp_json(agent_answers_);
+        const QString prior_path = temp_json(prior);
         set_status(tr("Preparing %1 with the other agents' reports...").arg(agent));
         call_python(QStringLiteral("research_plan_prior"), kResearchAnalyst,
                     {"research-plan", "--context", QStringLiteral("@") + context_path_,
@@ -513,15 +545,24 @@ void AiResearchScreen::on_llm_finished(const ai_chat::LlmResponse& response) {
         return;
     }
 
-    if (!response.success && agent_retries_ < kAgentRetries && !cancelled_) {
+    // The final content is authoritative; the streamed buffer is only a
+    // fallback because chunks are delivered asynchronously.
+    const QString final_text = response.content.isEmpty() ? reply_buffer_ : response.content;
+    const bool structural_failure = response.success && !has_json_object(final_text);
+    const int retry_limit = response.success ? kParseRetries : kAgentRetries;
+    if ((!response.success || structural_failure) && agent_retries_ < retry_limit && !cancelled_) {
         ++agent_retries_;
         if (agent_table_->item(agent_index_, 3))
             agent_table_->item(agent_index_, 3)->setText(QString::number(agent_retries_));
         if (agent_table_->item(agent_index_, 1))
             agent_table_->item(agent_index_, 1)->setText(tr("retry %1").arg(agent_retries_));
-        set_status(tr("Agent %1 failed (%2) - retry %3/%4")
-                       .arg(current_agent_, response.error.left(80))
-                       .arg(agent_retries_).arg(kAgentRetries));
+        if (structural_failure)
+            set_status(tr("Agent %1 returned no JSON object - retry %2/%3")
+                           .arg(current_agent_).arg(agent_retries_).arg(kParseRetries));
+        else
+            set_status(tr("Agent %1 failed (%2) - retry %3/%4")
+                           .arg(current_agent_, response.error.left(80))
+                           .arg(agent_retries_).arg(kAgentRetries));
         QTimer::singleShot(1500 * agent_retries_, this, [this] {
             if (!cancelled_)
                 start_next_agent();
@@ -535,18 +576,25 @@ void AiResearchScreen::on_llm_finished(const ai_chat::LlmResponse& response) {
     // model, timing and retries to each agent; research-evaluate also
     // accepts the legacy raw-string and {"error": ...} shapes.
     QJsonObject envelope;
-    envelope.insert(QStringLiteral("response"), response.success ? reply_buffer_ : QString());
+    envelope.insert(QStringLiteral("response"), response.success ? final_text : QString());
     envelope.insert(QStringLiteral("provider"), llm_provider_);
     envelope.insert(QStringLiteral("model"), llm_model_);
     envelope.insert(QStringLiteral("started_at"), agent_started_at_);
     envelope.insert(QStringLiteral("completed_at"),
                     QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    envelope.insert(QStringLiteral("attempts"), retries_used + 1);
     envelope.insert(QStringLiteral("retry_count"), retries_used);
+    envelope.insert(QStringLiteral("content_chars"), response.content.size());
+    envelope.insert(QStringLiteral("buffer_chars"), reply_buffer_.size());
     envelope.insert(QStringLiteral("error"), response.success ? QString() : response.error);
     if (!current_prior_agents_.isEmpty()) {
         envelope.insert(QStringLiteral("prior_agents_received"),
                         QJsonArray::fromStringList(current_prior_agents_));
         envelope.insert(QStringLiteral("prior_reports_count"), current_prior_agents_.size());
+        envelope.insert(QStringLiteral("prior_parseable_agents"),
+                        QJsonArray::fromStringList(current_prior_parseable_));
+        envelope.insert(QStringLiteral("prior_unusable_agents"),
+                        QJsonArray::fromStringList(current_prior_unusable_));
         envelope.insert(QStringLiteral("replanning_status"), current_replanning_status_);
     }
     agent_answers_.insert(current_agent_, QJsonValue(envelope));

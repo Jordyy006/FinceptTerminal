@@ -815,6 +815,77 @@ trois collections, prompt Quant, case_kind obligatoire, provenance prior,
 case_framing déclaré). Suite complète : **224 tests Python verts**. Aucun
 changement SMC/MTF/Validator.
 
+## 24. P3.13.2 - Fiabilité du transport et cohérence des preuves
+
+### 24.1 Contenu canonique (C++)
+
+`AiResearchScreen` transmet désormais `LlmResponse::content` (contenu final
+du fournisseur) et non plus uniquement `reply_buffer_` (fragments de
+streaming, collectés en asynchrone). Le buffer ne sert que de repli si
+`content` est vide ; `content_chars` et `buffer_chars` sont enregistrés dans
+l'enveloppe pour comparer les deux. Une réponse vide est distinguée d'un JSON
+mal formé (`empty answer`).
+
+### 24.2 Reprise ciblée sur JSON invalide
+
+Quand une réponse a bien été reçue mais ne contient aucun objet JSON
+parsable, un seul retry ciblé est effectué (`kParseRetries=1`), en plus des
+retries sur erreur de requête (`kAgentRetries=2`). Le compteur reste
+`agent_retries_`, donc la trace indique le nombre réel de tentatives.
+
+### 24.3 Cohérence Red Team / agent_trace
+
+Chaque finding du cross-examinateur porte maintenant les faits mesurés sur
+le même payload : `observed_confidence`, `evidence_count` et
+`payload_hash`. `agent_trace` expose `confidence`, `payload_hash` et les
+mêmes valeurs : un finding ne peut plus contredire la trace sans que le hash
+le révèle. Un test vérifie l'égalité stricte.
+
+### 24.4 Identité des conditions
+
+- Seuls les nombres plausibles comme prix sont extraits des chaînes
+  (`69884.22`, `1.0854`) : un entier nu (`Jump 10 Index`) ou un score court
+  (`0.6`, `0.4`) n'est plus un niveau.
+- Pour les chaînes, la clé textuelle conserve le texte intégral, timeframes
+  comprises.
+- Les timeframes sont extraites du texte et stockées dans `timeframes`
+  (`M5`, `M1`…) même sans objet structuré.
+- Pour un objet structuré, `level` reste la seule source du prix.
+
+### 24.5 Collections étendues
+
+`kind` accepte désormais `structural_guard`, `research_requirement`,
+`sizing_prerequisite` et `not_applicable`, exposés dans
+`other_conditions_grouped`. Une entrée qui se déclare `NOT_APPLICABLE`,
+`informational only` ou `non-contributory` est automatiquement re-routée :
+elle ne peut jamais devenir un execution blocker ou une activation
+condition.
+
+### 24.6 Rapports antérieurs : utilisables vs inutilisables
+
+L'écran classe les réponses antérieures au niveau du transport :
+`prior_parseable_agents` (JSON parsable, sans erreur) et
+`prior_unusable_agents` (vide ou JSON invalide). Les inutilisables sont
+transmis au re-planner comme diagnostic de disponibilité
+(`status: unusable answer`, `transport_status`, `response_chars`), jamais
+comme conclusion analytique. Ces listes remontent dans `agent_trace`. La
+validation complète du Validator, elle, n'a lieu qu'à l'évaluation finale :
+ces noms décrivent le transport, pas une approbation d'analyse.
+
+### 24.7 attempts et meta_available
+
+`attempts` est envoyé par l'hôte (`retry_count + 1`) et dérivé du
+`retry_count` s'il manque. `meta_available` n'est vrai que si de vraies
+métadonnées (`provider`, `model`, `started_at` ou `completed_at`) sont
+présentes, plus la simple existence d'un objet `execution`.
+
+### 24.8 Tests
+
+Six nouveaux tests (cohérence des findings, compaction des réponses
+inutilisables, identité instrument/score + timeframes, NOT_APPLICABLE
+re-routé, attempts/meta_available). Suite complète : **229 tests Python
+verts**. Aucun changement SMC/MTF/Validator.
+
 ### 16.2 Architecture AgentService / LlmService - décision documentée
 
 L'écran appelle `LlmService::chat_streaming` agent par agent au lieu de passer

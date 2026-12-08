@@ -74,6 +74,8 @@ def plan_research(context: dict, agents=None, max_chars: int = 6000,
 
 def parse_agent_json(text: str) -> tuple[dict | None, str | None]:
     text = text or ""
+    if not text.strip():
+        return None, "empty answer"
     try:
         value = json.loads(text)
         return (value, None) if isinstance(value, dict) else (None, "answer is not a JSON object")

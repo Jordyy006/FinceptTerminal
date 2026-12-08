@@ -386,6 +386,69 @@ def test_quant_prompt_requires_insufficient_evidence_without_history():
     assert "cite NO statistic" in system
 
 
+def test_findings_carry_checkable_payload_facts():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["macro_analyst"]["payload"].update(confidence="high")  # one evidence entry
+    findings = cross_examine(ctx(), reports)["findings"]
+    over = next(f for f in findings if f["kind"] == "overconfidence"
+                and f["agent"] == "macro_analyst")
+    result = synthesize(ctx(), reports, findings)
+    trace = {row["agent_id"]: row for row in result["agent_trace"]}
+    assert over["observed_confidence"] == trace["macro_analyst"]["confidence"] == "high"
+    assert over["evidence_count"] == 1
+    assert over["payload_hash"] == trace["macro_analyst"]["payload_hash"]
+
+
+def test_prior_compaction_demotes_unusable_answers():
+    prior = {"smc_analyst": {"response": "{broken json", "transport_status": "invalid_json",
+                             "error": "", "provider": "p"},
+             "bull_researcher": {"response": '{"agent": "bull_researcher"}'}}
+    messages = agent_prompt("red_team", ctx(), prior_reports=prior)
+    user = messages[1]["content"]
+    assert "unusable answer" in user
+    assert "{broken json" not in user
+    assert "bull_researcher" in user
+
+
+def test_condition_identity_ignores_instrument_and_score_numbers():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["news_analyst"]["payload"]["execution_blockers"] = [
+        "Shared snapshot includes instrument rules for Jump 10 Index.",
+        "Alignment is only 0.6 on M5 and M1."]
+    result = synthesize(ctx(), reports, [])
+    grouped = result["execution_blockers_grouped"]
+    assert all("10" not in g["levels"] and "0.6" not in g["levels"] for g in grouped), grouped
+    assert grouped[0]["timeframes"] == []
+    # Timeframes stay in the textual key instead of being silently dropped.
+    assert "Jump 10 Index" in grouped[0]["key"] or "jump 10 index" in grouped[0]["key"]
+    assert grouped[1]["timeframes"] == ["M5", "M1"], grouped[1]
+
+
+def test_not_applicable_cannot_block_execution():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["macro_analyst"]["payload"]["execution_blockers"] = [
+        "Macro layer is intentionally non-contributory for this synthetic index."]
+    reports["news_analyst"]["payload"]["execution_blockers"] = [
+        "No news catalyst; synthetic-index news is informational only."]
+    result = synthesize(ctx(macro_na=True), reports, [])
+    assert result["execution_blockers"] == [], result
+    assert len(result["other_conditions_grouped"]["not_applicable"]) == 2
+
+
+def test_attempts_and_meta_availability_are_measured():
+    reports = {"bull_researcher": {"payload": report("bull_researcher"),
+                                   "validation": {"ok": True},
+                                   "execution": {"retry_count": 0}},
+               "red_team": {"payload": report("red_team"), "validation": {"ok": True},
+                            "execution": {"provider": "p", "model": "m",
+                                          "retry_count": 1}}}
+    trace = {row["agent_id"]: row for row in synthesize(ctx(), reports, [])["agent_trace"]}
+    assert trace["bull_researcher"]["attempts"] == 1
+    assert trace["bull_researcher"]["meta_available"] is False
+    assert trace["red_team"]["attempts"] == 2
+    assert trace["red_team"]["meta_available"] is True
+
+
 def test_trace_carries_prior_report_provenance():
     execution = {"status": "success",
                  "prior_agents_received": ["bull_researcher", "bear_researcher"],

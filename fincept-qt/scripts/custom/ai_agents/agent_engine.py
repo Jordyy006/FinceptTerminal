@@ -18,6 +18,7 @@ Hard rules
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 
@@ -48,7 +49,15 @@ OUTPUT_SCHEMA = {
 }
 
 CASE_KINDS = ("correction", "reversal", "continuation", "unclassified")
-CONDITION_KINDS = ("invalidation", "execution_blocker", "activation_condition")
+CONDITION_KINDS = ("invalidation", "execution_blocker", "activation_condition",
+                   "structural_guard", "research_requirement", "sizing_prerequisite",
+                   "not_applicable")
+PRIMARY_CONDITION_KINDS = ("invalidation", "execution_blocker", "activation_condition")
+
+# An item that declares itself not applicable / informational only can never
+# block execution or activate a setup.
+_NOT_APPLICABLE_MARKERS = ("not_applicable", "not applicable", "informational only",
+                           "non-contributory", "non contributory")
 
 # Scenario taxonomy suggested to the agents for invalidation attribution.
 SCENARIO_TAXONOMY = ("bearish_continuation", "bearish_invalidation", "bullish_reversal",
@@ -206,7 +215,14 @@ def agent_prompt(agent_id: str, context: dict, prior_reports: dict | None = None
         # library entries ({payload, validation}); keep the substance only.
         compact = {}
         for name, entry in prior_reports.items():
-            if isinstance(entry, dict):
+            if isinstance(entry, dict) and entry.get("transport_status") in ("empty", "invalid_json"):
+                # A malformed answer is a fact about availability, not an
+                # analysis to confront: send the diagnosis, never the raw text.
+                compact[name] = {"status": "unusable answer",
+                                 "transport_status": entry.get("transport_status"),
+                                 "error": entry.get("error") or "",
+                                 "response_chars": len(str(entry.get("response") or ""))}
+            elif isinstance(entry, dict):
                 compact[name] = entry.get("payload") or entry.get("response") or entry
             else:
                 compact[name] = entry
@@ -385,12 +401,14 @@ def cross_examine(context: dict, reports: dict) -> dict:
         evidence = [e for e in row.get("evidence") or [] if isinstance(e, dict)]
         if row.get("confidence") == "high" and len(evidence) <= 1:
             findings.append({"agent": name, "kind": "overconfidence",
-                             "detail": "high confidence with at most one evidence entry"})
+                             "detail": "high confidence with at most one evidence entry",
+                             **_finding_facts(row)})
         scenarios = row.get("scenarios") or {}
         if isinstance(scenarios, dict) and any(scenarios.get(k) for k in ("bullish", "bearish")) \
                 and not row.get("invalidations"):
             findings.append({"agent": name, "kind": "unsupported_claim",
-                             "detail": "scenario without any invalidation"})
+                             "detail": "scenario without any invalidation",
+                             **_finding_facts(row)})
 
     checked.append("red-team objections are attributable")
     for objection in payload("red_team").get("findings") or []:
@@ -408,25 +426,65 @@ _DIRECTION = re.compile(r"\b(above|over|below|under)\b", re.I)
 _TIMEFRAME_TOKEN = re.compile(r"\b(?:H|M|D|W)\d{1,3}\b", re.I)
 
 
+def _payload_hash(payload) -> str:
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _price_levels(text: str) -> list[str]:
+    """Numbers that can plausibly be prices - never instrument names or scores.
+
+    Timeframe tokens are removed first. A bare integer (``10``) or a short
+    score (``0.4``) is not a price; a decimal with a long integer part
+    (``69884.22``) or a long fractional part (``1.0854``) is.
+    """
+    cleaned = _TIMEFRAME_TOKEN.sub(" ", text)
+    levels = []
+    for token in _NUMBER.findall(cleaned):
+        value = token.replace(",", ".")
+        if "." not in value:
+            continue
+        integer, decimals = value.split(".", 1)
+        if len(integer) >= 3 or len(decimals) >= 3:
+            levels.append(value)
+    return sorted(set(levels))
+
+
+def _finding_facts(payload: dict) -> dict:
+    """Facts attached to a finding so it can be checked against the trace."""
+    payload = payload or {}
+    evidence = [e for e in payload.get("evidence") or [] if isinstance(e, dict)]
+    return {"observed_confidence": payload.get("confidence"),
+            "evidence_count": len(evidence),
+            "payload_hash": _payload_hash(payload)}
+
+
+def _timeframes_in(text: str) -> list[str]:
+    seen: list[str] = []
+    for token in _TIMEFRAME_TOKEN.findall(text or ""):
+        upper = token.upper()
+        if upper not in seen:
+            seen.append(upper)
+    return seen
+
+
 def _invalidation_identity(text: str, level=None) -> tuple[str, list[str], str | None]:
     """Canonical identity of a condition.
 
-    Timeframe tokens (H4, M15, M1) are removed before number extraction so
-    they are never read as prices. A structured `level` is the price source:
-    the event text only describes the condition. Paraphrases of one level
-    and direction ("Break above 69884.22", "Close above 69884.22") collapse
-    to one key; a text with no level keeps its normalized wording.
+    A structured `level` is the price source. For legacy strings only
+    price-like numbers are considered, and the textual key keeps the full
+    original wording (timeframes included) so distinct conditions are not
+    silently merged.
     """
-    cleaned = _TIMEFRAME_TOKEN.sub(" ", text)
     if level not in (None, ""):
         levels = [str(level).replace(",", ".")]
     else:
-        levels = sorted({number.replace(",", ".") for number in _NUMBER.findall(cleaned)})
-    match = _DIRECTION.search(cleaned)
+        levels = _price_levels(text)
+    match = _DIRECTION.search(_TIMEFRAME_TOKEN.sub(" ", text))
     direction = match.group(1).lower() if match else None
     if levels:
         return f"{direction or 'level'}:{','.join(levels)}", levels, direction
-    return "text:" + " ".join(cleaned.lower().split()), levels, direction
+    return "text:" + " ".join(text.lower().split()), levels, direction
 
 
 _CONDITION_FIELDS = {"invalidations": "invalidation",
@@ -474,12 +532,19 @@ def _group_conditions(supported: dict) -> dict[str, list[dict]]:
                     continue
                 if is_sentinel(text):
                     continue
+                if kind in ("execution_blocker", "activation_condition") and \
+                        any(marker in text.lower() for marker in _NOT_APPLICABLE_MARKERS):
+                    # Declared not applicable / informational only: it may
+                    # never block execution or activate a setup.
+                    kind = "not_applicable"
                 key, levels, _direction = _invalidation_identity(text, level)
                 if not scenario:
-                    if kind != "invalidation":
+                    if kind == "invalidation":
+                        scenario = scenario_keys[0] if len(scenario_keys) == 1 else "unspecified"
+                    elif kind in ("execution_blocker", "activation_condition"):
                         scenario = "execution_timing"
                     else:
-                        scenario = scenario_keys[0] if len(scenario_keys) == 1 else "unspecified"
+                        scenario = "unspecified"
                 bucket = groups[kind]
                 if key not in bucket:
                     bucket[key] = {"kind": kind, "key": key, "text": text, "agents": [],
@@ -497,8 +562,10 @@ def _group_conditions(supported: dict) -> dict[str, list[dict]]:
                     text_level = str(value)
                     if text_level not in group["levels"]:
                         group["levels"].append(text_level)
-                if timeframe and timeframe not in group["timeframes"]:
-                    group["timeframes"].append(timeframe)
+                for tf in ([timeframe] if timeframe else []) + _timeframes_in(text):
+                    normalized = tf if tf.lower() == "shared" else tf.upper()
+                    if normalized not in group["timeframes"]:
+                        group["timeframes"].append(normalized)
                 if text not in group["variants"]:
                     group["variants"].append(text)
     for kind in CONDITION_KINDS:
@@ -557,12 +624,15 @@ def _agent_trace(reports: dict) -> list[dict]:
             retry_count = attempts - 1
         else:
             retry_count = None
+        if attempts is None and isinstance(retry_count, int):
+            attempts = retry_count + 1
         row = {
             "agent_id": agent,
             "status": status,
-            # False means the host did not send provider/model/timestamps:
-            # they stay null rather than being filled with a guess.
-            "meta_available": bool(execution),
+            # True only when real metadata was sent - an execution object
+            # with nothing in it is not proof of traceability.
+            "meta_available": any(execution.get(k) for k in
+                                  ("provider", "model", "started_at", "completed_at")),
             "validation_ok": validation_ok,
             "validation_errors": errors,
             "has_payload": isinstance(payload, dict),
@@ -571,6 +641,7 @@ def _agent_trace(reports: dict) -> list[dict]:
                               if isinstance(e, dict) and e.get("source")],
             "confidence": payload.get("confidence") if isinstance(payload, dict) else None,
             "case_kind": payload.get("case_kind") if isinstance(payload, dict) else None,
+            "payload_hash": _payload_hash(payload) if isinstance(payload, dict) else None,
             "attempts": attempts,
             "retry_count": retry_count,
             "provider": execution.get("provider"),
@@ -665,6 +736,11 @@ def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> d
         "execution_blockers_grouped": conditions["execution_blocker"],
         "activation_conditions": [g["text"] for g in conditions["activation_condition"]],
         "activation_conditions_grouped": conditions["activation_condition"],
+        # Guards, research needs, sizing prerequisites and not-applicable
+        # items: kept for the reader, never mixed with execution blockers.
+        "other_conditions_grouped": {
+            kind: conditions[kind] for kind in CONDITION_KINDS
+            if kind not in PRIMARY_CONDITION_KINDS and conditions[kind]},
         # Legacy name kept for consumers; it means validation failures, not
         # "agent did not run" - see agent_trace / agents_not_run.
         "unsupported_agents": failed_validation,
