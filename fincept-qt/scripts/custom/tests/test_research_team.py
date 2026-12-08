@@ -522,6 +522,47 @@ def test_journal_reference_to_failed_agent_is_flagged():
                for f in findings), findings
 
 
+def test_trace_classifies_generation_failures():
+    reports = {
+        "a": {"payload": None, "validation": {"ok": False, "errors": ["x"]},
+              "execution": {"finish_reason": "length"}},
+        "b": {"payload": None, "validation": {"ok": False, "errors": ["empty answer"]},
+              "execution": {"response_empty": True}},
+        "c": {"payload": None, "validation": {"ok": False, "errors": ["x"]},
+              "execution": {"completion_tokens": 4000, "visible_output_tokens": 0}},
+        "d": {"payload": None, "validation": {"ok": False, "errors": ["x"]},
+              "execution": {}},
+        "e": {"payload": None, "validation": {"ok": False, "errors": ["HTTP 500"]},
+              "execution": {"status": "llm_error", "error": "HTTP 500"}},
+        "f": {"payload": report("bull_researcher"),
+              "validation": {"ok": False, "errors": ["bad"]}},
+        "g": {"payload": report("bear_researcher"), "validation": {"ok": True}},
+    }
+    trace = {row["agent_id"]: row for row in synthesize(ctx(), reports, [])["agent_trace"]}
+    assert trace["a"]["generation_status"] == "truncated"
+    assert trace["b"]["generation_status"] == "empty_response"
+    assert trace["c"]["generation_status"] == "reasoning_only"
+    assert trace["d"]["generation_status"] == "malformed_json"
+    assert trace["e"]["generation_status"] == "provider_error"
+    assert trace["f"]["generation_status"] == "validation_failed"
+    assert trace["g"]["generation_status"] == "complete"
+
+
+def test_trace_keeps_generation_metadata():
+    execution = {"requested_max_output_tokens": 9999, "prompt_tokens": 100,
+                 "completion_tokens": 50, "reasoning_tokens": 10,
+                 "visible_output_tokens": 40, "finish_reason": "stop",
+                 "request_id": "req-1"}
+    reports = {"red_team": {"payload": report("red_team"), "validation": {"ok": True},
+                            "execution": execution}}
+    row = {r["agent_id"]: r for r in synthesize(ctx(), reports, [])["agent_trace"]}["red_team"]
+    assert row["requested_max_output_tokens"] == 9999
+    assert row["reasoning_tokens"] == 10
+    assert row["visible_output_tokens"] == 40
+    assert row["finish_reason"] == "stop"
+    assert row["request_id"] == "req-1"
+
+
 def test_trace_carries_prior_report_provenance():
     execution = {"status": "success",
                  "prior_agents_received": ["bull_researcher", "bear_researcher"],

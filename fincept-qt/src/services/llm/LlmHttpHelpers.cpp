@@ -339,7 +339,16 @@ void LlmService::parse_usage(LlmResponse& resp, const QJsonObject& rj, const QSt
         resp.prompt_tokens = u["prompt_tokens"].toInt();
         resp.completion_tokens = u["completion_tokens"].toInt();
         resp.total_tokens = u["total_tokens"].toInt();
+        // Reasoning is a subset of completion tokens on OpenAI-compatible
+        // routes. Only set it when the provider reports it: -1 = unknown.
+        const QJsonObject details = u["completion_tokens_details"].toObject();
+        if (details.contains("reasoning_tokens"))
+            resp.reasoning_tokens = details["reasoning_tokens"].toInt();
+        else if (u.contains("reasoning_tokens"))
+            resp.reasoning_tokens = u["reasoning_tokens"].toInt();
     }
+    if (resp.reasoning_tokens >= 0 && resp.completion_tokens >= resp.reasoning_tokens)
+        resp.visible_output_tokens = resp.completion_tokens - resp.reasoning_tokens;
 }
 
 } // namespace fincept::ai_chat

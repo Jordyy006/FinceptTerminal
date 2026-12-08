@@ -118,6 +118,18 @@ struct LlmResponse {
     harness::FailureKind harness_failure = harness::FailureKind::None;
     bool harness_output_started = false;
     bool harness_subscription = false;
+
+    // ── Generation metadata (0/-1/empty = the provider did not expose it) ──
+    /// Output cap actually placed in the request body.
+    int requested_max_output_tokens = 0;
+    /// Reasoning tokens reported by the provider; -1 = not reported.
+    int reasoning_tokens = -1;
+    /// completion_tokens - reasoning_tokens; -1 = not computable.
+    int visible_output_tokens = -1;
+    /// Provider terminal reason ("stop", "length", "tool_calls", …).
+    QString finish_reason;
+    /// Provider request id, when its HTTP headers expose one.
+    QString request_id;
 };
 
 /// Which feature asks (ModelRouter feature key) and route overrides.
@@ -151,9 +163,13 @@ class LlmService : public QObject {
     /// Spawns a background thread. on_chunk runs on that thread; finished_streaming() lands on UI thread.
     /// `chat_session_id` lets per-chat MCP tools (e.g. report_session_context) scope state to
     /// the originating conversation — omit for non-chat callers.
+    /// `max_output_tokens` > 0 overrides the per-profile/global output cap for
+    /// this request only (still clamped to the model's published cap). It is
+    /// the single knob AI Research uses to keep a profile's legacy 4096 from
+    /// silently overriding the user's Max Tokens setting.
     void chat_streaming(const QString& user_message, const std::vector<ConversationMessage>& history,
                         StreamCallback on_chunk, ToolPolicy policy = ToolPolicy::All,
-                        const QString& chat_session_id = {});
+                        const QString& chat_session_id = {}, int max_output_tokens = 0);
 
     /// Same, for a feature's route (ModelRouter): the first entry of the
     /// feature's chain answers; when it is a harness that is unavailable BEFORE
@@ -161,7 +177,7 @@ class LlmService : public QObject {
     /// unavailable": fall back | ask | fail) and route_notice() says so.
     void chat_streaming(const QString& user_message, const std::vector<ConversationMessage>& history,
                         StreamCallback on_chunk, ToolPolicy policy, const QString& chat_session_id,
-                        const ChatRoute& route);
+                        const ChatRoute& route, int max_output_tokens = 0);
 
     /// Back-compat: false→None, true→All. Prefer the enum overload.
     void chat_streaming(const QString& user_message, const std::vector<ConversationMessage>& history,

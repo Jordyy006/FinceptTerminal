@@ -108,6 +108,9 @@ def test_evaluate_envelope_and_llm_error_trace():
     reports["quant_analyst"] = {"response": _raw_report("quant_analyst"),
                                 "provider": "stub-provider", "model": "stub-model",
                                 "retry_count": 1,
+                                "requested_max_output_tokens": 9999,
+                                "finish_reason": "stop", "request_id": "req-9",
+                                "prompt_tokens": 100, "completion_tokens": 50,
                                 "started_at": "2026-01-10T00:00:00Z",
                                 "completed_at": "2026-01-10T00:00:01Z", "error": ""}
     reports["smc_analyst"] = {"error": "provider timeout"}
@@ -125,6 +128,9 @@ def test_evaluate_envelope_and_llm_error_trace():
     assert trace["quant_analyst"]["status"] == "success", trace["quant_analyst"]
     assert trace["quant_analyst"]["provider"] == "stub-provider"
     assert trace["quant_analyst"]["retry_count"] == 1
+    assert trace["quant_analyst"]["requested_max_output_tokens"] == 9999
+    assert trace["quant_analyst"]["finish_reason"] == "stop"
+    assert trace["quant_analyst"]["request_id"] == "req-9"
     decision = evaluated["decision"]
     assert "smc_analyst" in decision["failed_validation_agents"]
     assert decision["bull_case"], decision  # the stub bull report passed validation

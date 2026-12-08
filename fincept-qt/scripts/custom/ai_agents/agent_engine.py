@@ -673,9 +673,33 @@ def _agent_trace(reports: dict) -> list[dict]:
             retry_count = None
         if attempts is None and isinstance(retry_count, int):
             attempts = retry_count + 1
+        # What kind of failure this is, from measured metadata only - an
+        # empty answer after a length stop is not a "bad JSON" problem.
+        finish_reason = execution.get("finish_reason")
+        completion = execution.get("completion_tokens")
+        visible = execution.get("visible_output_tokens")
+        if status == "llm_error":
+            generation_status = "provider_error"
+        elif finish_reason == "length":
+            generation_status = "truncated"
+        elif status == "parse_error" and execution.get("response_empty"):
+            generation_status = "empty_response"
+        elif isinstance(completion, int) and completion > 0 and visible == 0:
+            # A reasoning model that spent its budget thinking is not a
+            # "bad JSON" case: the visible output is what is missing.
+            generation_status = "reasoning_only"
+        elif status == "parse_error":
+            generation_status = "malformed_json"
+        elif status == "not_run":
+            generation_status = "not_run"
+        elif status == "validation_failed":
+            generation_status = "validation_failed"
+        else:
+            generation_status = "complete"
         row = {
             "agent_id": agent,
             "status": status,
+            "generation_status": generation_status,
             # True only when real metadata was sent - an execution object
             # with nothing in it is not proof of traceability.
             "meta_available": any(execution.get(k) for k in
@@ -701,9 +725,10 @@ def _agent_trace(reports: dict) -> list[dict]:
         # Provenance of the reports this agent was re-planned with, when the
         # host sent it. Absent means unknown, not "no prior reports".
         for key in ("prior_agents_received", "prior_reports_count", "prior_parseable_agents",
-                    "prior_unusable_agents", "replanning_status", "prompt_tokens",
-                    "completion_tokens", "total_tokens", "finish_reason", "response_empty",
-                    "repair"):
+                    "prior_unusable_agents", "replanning_status",
+                    "requested_max_output_tokens", "prompt_tokens", "completion_tokens",
+                    "reasoning_tokens", "visible_output_tokens", "total_tokens",
+                    "finish_reason", "request_id", "response_empty", "repair"):
             if key in execution:
                 row[key] = execution[key]
         trace.append(row)

@@ -32,8 +32,15 @@ void LlmService::apply_openai_token_limit(QJsonObject& body) const {
     const bool wants_completion_tokens = provider_ == "openai" || provider_ == "xai" ||
                                          (provider_ == "aihubmix" && detail::is_openai_family_model(model_lower));
     body.remove(wants_completion_tokens ? QStringLiteral("max_tokens") : QStringLiteral("max_completion_tokens"));
+    const int output_cap = resolved_max_tokens();
     body[wants_completion_tokens ? QStringLiteral("max_completion_tokens") : QStringLiteral("max_tokens")] =
-        resolved_max_tokens();
+        output_cap;
+    // Proof of what the request carries (never the whole body: it holds the
+    // prompts). Pair with LlmResponse::requested_max_output_tokens.
+    LOG_DEBUG(kLlmBuildersTag, QString("Output cap: provider=%1 model=%2 field=%3 value=%4")
+                                   .arg(provider_, model_,
+                                        wants_completion_tokens ? "max_completion_tokens" : "max_tokens")
+                                   .arg(output_cap));
 }
 
 QJsonObject LlmService::build_openai_request(const QString& user_message,
@@ -61,8 +68,9 @@ QJsonObject LlmService::build_openai_request(const QString& user_message,
     if (stream) {
         req["stream"] = true;
         // OpenAI/xAI (and OpenAI-family models via AIHubMix) omit usage on streamed
-        // responses unless we opt in. Don't send stream_options to non-OpenAI routes.
-        if (req.contains("max_completion_tokens"))
+        // responses unless we opt in; OpenRouter forwards the same option and is
+        // where the AI Research agents run. Don't send stream_options elsewhere.
+        if (req.contains("max_completion_tokens") || provider_ == "openrouter")
             req["stream_options"] = QJsonObject{{"include_usage", true}};
     }
 

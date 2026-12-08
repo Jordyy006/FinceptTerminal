@@ -961,6 +961,89 @@ avec un provider : le code fournit maintenant le diagnostic exact
 (`raw_excerpt`, position, tokens, réponse vide) mais ne peut pas garantir que
 le modèle produira un JSON valide.
 
+## 26. P3.13.4 - Audit et correction du budget de tokens
+
+### 26.1 Audit du HEAD
+
+Branche `main`, HEAD `bb9629e` (P3.13.3), arbre de travail propre avant ce
+chantier. Aucune note de projet plus récente que ces commits.
+
+### 26.2 Constats de l'audit (avant modification)
+
+Chemin réel : réglage utilisateur → `LlmService::max_tokens_` →
+`resolved_max_tokens()` → `apply_openai_token_limit()` → corps HTTP
+OpenAI-compatible → réponse SSE → `LlmResponse` → enveloppe C++ →
+`analyst.py` → `agent_trace`.
+
+1. **Contradiction réelle entre global et profil.** La base live contenait
+   `llm_global_settings.max_tokens = 9999` mais le profil par défaut
+   `Openrouter` `max_tokens = 4096`. `LlmService::snapshot_for()` applique
+   `s.max_tokens = prof.max_tokens` dès que la valeur du profil est > 0 :
+   le 4096 du profil écrasait donc silencieusement le 9999 global.
+2. `resolved_max_tokens()` clampe la valeur utilisateur au plafond du
+   catalogue modèle (OpenRouter : 16384), sinon utilise ce plafond, sinon
+   8192. Pour OpenRouter, 9999 passe donc intact.
+3. `apply_openai_token_limit()` est l'unique endroit qui pose le champ du
+   corps. OpenRouter, route OpenAI-compatible mais non OpenAI/xAI/AIHubMix,
+   reçoit bien `max_tokens` (et non `max_completion_tokens`).
+4. Autres 4096 résiduels : valeur initiale du membre dans `LlmService.h`,
+   défauts `LlmConfigRepository` / `LlmProfileRepository`, schéma de
+   migration `v010`, valeurs par défaut de l'UI de profil, et surtout
+   `finagent_core/main.py` qui forçait `max_tokens = 4096` quand l'hôte
+   envoyait 0 ou rien.
+5. **Usage de streaming non demandé sur OpenRouter** :
+   `stream_options.include_usage` n'était envoyé que quand le corps contenait
+   `max_completion_tokens`, donc jamais sur OpenRouter.
+6. `LlmResponse` ne conservait ni `finish_reason`, ni `reasoning_tokens`, ni
+   `request_id`, et le `finish_reason` du flux n'était qu'un booléen interne
+   (`saw_finish`). Un arrêt sur `length` était indiscernable d'une fin normale.
+
+### 26.3 Corrections
+
+- `LlmResponse` gagne `requested_max_output_tokens`, `reasoning_tokens`
+  (-1 = non communiqué), `visible_output_tokens` (-1 = non calculable),
+  `finish_reason` et `request_id`.
+- `do_streaming_request()` lit le plafond **réellement présent dans le corps
+  construit**, conserve le dernier `finish_reason`, et récupère l'en-tête
+  `x-request-id` / `request-id` / `x-openrouter-request-id` quand il existe.
+- `parse_usage()` lit `completion_tokens_details.reasoning_tokens` (ou
+  `reasoning_tokens`) et calcule la sortie visible. Rien n'est fabriqué si le
+  provider ne les envoie pas.
+- `stream_options.include_usage` est activé pour OpenRouter.
+- Un `LOG_DEBUG` « Output cap: provider=… field=… value=… » prouve la valeur
+  posée dans le corps (jamais le prompt).
+- `chat_streaming()` accepte un plafond explicite par requête
+  (`max_output_tokens`), toujours clampé par `resolved_max_tokens()`.
+  `AiResearchScreen` passe explicitement le réglage Max Tokens de
+  l'utilisateur : le 4096 d'un profil ne peut plus l'écraser pour la recherche
+  IA. Une politique par rôle est lisible dans
+  `FINCEPT_AI_RESEARCH_TOKEN_POLICY` (JSON `{agent: tokens}`), point unique
+  `output_budget_for()`.
+- `finagent_core/main.py` n'invente plus 4096 : une valeur absente ou ≤ 0 est
+  omise pour laisser le défaut du modèle s'appliquer.
+- L'enveloppe et `agent_trace` transmettent les nouvelles métadonnées, et
+  `generation_status` classe : `complete`, `truncated`, `reasoning_only`,
+  `empty_response`, `malformed_json`, `provider_error`, `validation_failed`,
+  `not_run`.
+
+### 26.4 Tests et validation
+
+- Nouveaux tests : classification des échecs de génération, conservation des
+  métadonnées, enveloppe CLI.
+- Suite complète : **237 tests Python verts**.
+- C++ : compilation Windows x64 par la CI sur ce commit (voir le run cité
+  dans le compte rendu).
+- **Non validé avec données réelles** : aucun appel LLM n'a été exécuté
+  depuis cet environnement. La preuve du corps HTTP repose sur le code
+  unique qui pose le champ, le log DEBUG et `requested_max_output_tokens`
+  restitué dans la trace d'un run réel. Il faut relancer l'application avec
+  Max Tokens = 9999 et vérifier `requested_max_output_tokens = 9999`,
+  `finish_reason`, les tokens et `request_id`.
+- Limites : `finish_reason` et `request_id` ne sont conservés que si le
+  provider les expose ; Anthropic ne sépare pas les tokens de raisonnement ;
+  le profil stocké garde 4096 mais il est contourné pour AI Research
+  uniquement (les autres écrans conservent leur profil).
+
 ### 16.2 Architecture AgentService / LlmService - décision documentée
 
 L'écran appelle `LlmService::chat_streaming` agent par agent au lieu de passer

@@ -45,6 +45,27 @@ QString short_id(const QString& id) {
     return id.left(8);
 }
 
+// Single point for the AI Research output budget. By default every role uses
+// the user's Max Tokens setting, passed explicitly so a per-profile 4096 can
+// not silently override it. FINCEPT_AI_RESEARCH_TOKEN_POLICY is a JSON object
+// {agent: tokens} for per-role tuning, e.g. {"red_team": 12000}.
+int output_budget_for(const QString& agent) {
+    static const QHash<QString, int> overrides = [] {
+        QHash<QString, int> map;
+        const QJsonObject obj = QJsonDocument::fromJson(
+                                   qgetenv("FINCEPT_AI_RESEARCH_TOKEN_POLICY"))
+                                   .object();
+        for (auto it = obj.begin(); it != obj.end(); ++it)
+            if (it.value().isDouble() && it.value().toInt() > 0)
+                map.insert(it.key(), it.value().toInt());
+        return map;
+    }();
+    const int role_cap = overrides.value(agent, 0);
+    if (role_cap > 0)
+        return role_cap;
+    return qMax(0, ai_chat::LlmService::instance().active_max_tokens());
+}
+
 bool has_json_object(const QString& text) {
     const int start = text.indexOf(QLatin1Char('{'));
     const int end = text.lastIndexOf(QLatin1Char('}'));
@@ -522,7 +543,7 @@ void AiResearchScreen::dispatch_agent(const QString& agent, const QJsonArray& me
             QMetaObject::invokeMethod(this, [this, chunk] { reply_buffer_ += chunk; },
                                       Qt::QueuedConnection);
         },
-        ai_chat::LlmService::ToolPolicy::None, pending_session_);
+        ai_chat::LlmService::ToolPolicy::None, pending_session_, output_budget_for(agent));
 }
 
 void AiResearchScreen::on_llm_finished(const ai_chat::LlmResponse& response) {
@@ -553,7 +574,8 @@ void AiResearchScreen::on_llm_finished(const ai_chat::LlmResponse& response) {
 
     // The final content is authoritative; the streamed buffer is only a
     // fallback because chunks are delivered asynchronously.
-    const QString final_text = response.content.isEmpty() ? reply_buffer_ : response.content;
+    const QString final_text = response.content.trimmed().isEmpty() ? reply_buffer_
+                                                                     : response.content;
     const bool structural_failure = response.success && !has_json_object(final_text);
 
     // Two independent budgets: a request failure and a non-JSON answer are
@@ -618,6 +640,12 @@ void AiResearchScreen::on_llm_finished(const ai_chat::LlmResponse& response) {
     envelope.insert(QStringLiteral("buffer_chars"), reply_buffer_.size());
     envelope.insert(QStringLiteral("response_empty"), final_text.trimmed().isEmpty());
     envelope.insert(QStringLiteral("repair"), repairing);
+    envelope.insert(QStringLiteral("requested_max_output_tokens"),
+                    response.requested_max_output_tokens);
+    envelope.insert(QStringLiteral("reasoning_tokens"), response.reasoning_tokens);
+    envelope.insert(QStringLiteral("visible_output_tokens"), response.visible_output_tokens);
+    envelope.insert(QStringLiteral("finish_reason"), response.finish_reason);
+    envelope.insert(QStringLiteral("request_id"), response.request_id);
     envelope.insert(QStringLiteral("error"), response.success ? QString() : response.error);
     if (!current_prior_agents_.isEmpty()) {
         envelope.insert(QStringLiteral("prior_agents_received"),

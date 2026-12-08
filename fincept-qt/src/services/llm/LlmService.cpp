@@ -1211,6 +1211,11 @@ LlmResponse LlmService::do_streaming_request(const QString& user_message,
     // Anthropic streaming handles tools out-of-band so it goes through a different request shape.
     QJsonObject req_body = (provider_ == "anthropic") ? build_anthropic_request(user_message, history, true)
                                                       : build_openai_request(user_message, history, true, true);
+    // The cap actually carried by the request, not the one displayed in the UI.
+    resp.requested_max_output_tokens =
+        req_body.contains(QLatin1String("max_completion_tokens"))
+            ? req_body.value(QLatin1String("max_completion_tokens")).toInt()
+            : req_body.value(QLatin1String("max_tokens")).toInt();
 
     // The thread's long-lived QNAM (keep-alive TLS reuse across turns and tool
     // rounds); the reply is deleteLater'd and DeferredDelete is drained before
@@ -1240,6 +1245,7 @@ LlmResponse LlmService::do_streaming_request(const QString& user_message,
     bool done = false;
     bool tool_call_detected = false;
     bool saw_finish = false;      // the model reported a terminal finish_reason / message_stop
+    QString final_finish_reason; // last non-empty finish_reason / stop_reason seen
     bool timed_out = false;       // idle watchdog fired
     QString stream_error;         // {"error": …} event delivered inside a 200 stream
     int anthropic_input_tokens = 0; // Anthropic reports these in message_start, not in the final usage event
@@ -1386,6 +1392,8 @@ LlmResponse LlmService::do_streaming_request(const QString& user_message,
                     const QJsonArray fin_choices = uobj["choices"].toArray();
                     if (!fin_choices.isEmpty()) {
                         const QString fr = fin_choices[0].toObject()["finish_reason"].toString();
+                        if (!fr.isEmpty())
+                            final_finish_reason = fr;
                         if (!fr.isEmpty() && fr != QLatin1String("tool_calls"))
                             saw_finish = true;
                     }
@@ -1418,6 +1426,8 @@ LlmResponse LlmService::do_streaming_request(const QString& user_message,
                     QJsonArray choices = obj["choices"].toArray();
                     if (!choices.isEmpty()) {
                         const QString finish = choices[0].toObject()["finish_reason"].toString();
+                        if (!finish.isEmpty())
+                            final_finish_reason = finish;
                         if (finish == "tool_calls") {
                             LOG_DEBUG(
                                 kLlmSvcTag,
@@ -1492,6 +1502,15 @@ LlmResponse LlmService::do_streaming_request(const QString& user_message,
     loop.exec();
     timeout.stop();
     cancel_poll.stop();
+
+    resp.finish_reason = final_finish_reason;
+    for (const char* header : {"x-request-id", "request-id", "x-openrouter-request-id"}) {
+        const QByteArray value = reply->rawHeader(header);
+        if (!value.isEmpty()) {
+            resp.request_id = QString::fromUtf8(value);
+            break;
+        }
+    }
 
     if (!in_think && !think_pending.isEmpty())
         on_chunk(think_pending, false);
@@ -1726,13 +1745,15 @@ void LlmService::chat_streaming(const QString& user_message, const std::vector<C
 }
 
 void LlmService::chat_streaming(const QString& user_message, const std::vector<ConversationMessage>& history,
-                                StreamCallback on_chunk, ToolPolicy policy, const QString& chat_session_id) {
-    chat_streaming(user_message, history, std::move(on_chunk), policy, chat_session_id, ChatRoute{});
+                                StreamCallback on_chunk, ToolPolicy policy, const QString& chat_session_id,
+                                int max_output_tokens) {
+    chat_streaming(user_message, history, std::move(on_chunk), policy, chat_session_id, ChatRoute{},
+                   max_output_tokens);
 }
 
 void LlmService::chat_streaming(const QString& user_message, const std::vector<ConversationMessage>& history,
                                 StreamCallback on_chunk, ToolPolicy policy, const QString& chat_session_id,
-                                const ChatRoute& route) {
+                                const ChatRoute& route, int max_output_tokens) {
     // The feature's route as of this call (ModelRouter: explicit choice →
     // connected harness → API provider → Fincept LLM). Each attempt runs on a
     // private instance with its own config snapshot (see "Request concurrency").
@@ -1788,7 +1809,7 @@ void LlmService::chat_streaming(const QString& user_message, const std::vector<C
     };
     (void)QtConcurrent::run(
         &llm_svc_request_pool(), [self, chain, feature, behaviour, user_message, history_copy, guarded_chunk, policy,
-                                  chat_session_id, effort = route.effort]() {
+                                  chat_session_id, max_output_tokens, effort = route.effort]() {
             if (!self)
                 return;
             detail::ReasoningEffortGuard effort_guard(effort);
@@ -1881,6 +1902,11 @@ void LlmService::chat_streaming(const QString& user_message, const std::vector<C
                 cfg = self->snapshot_for(chain[idx], feature);
                 LlmService request;
                 request.adopt_config_snapshot(cfg);
+                // Explicit per-request cap (AI Research): the user's setting
+                // wins over a profile's stored value, still clamped by
+                // resolved_max_tokens() to the model's published cap.
+                if (max_output_tokens > 0)
+                    request.max_tokens_ = max_output_tokens;
                 resp = request.do_streaming_request(user_message, trimmed_history, tracked_chunk);
                 // (Fincept already resubmits once inside fincept_async_request; a harness falls back instead.)
                 if (!resp.success && resp.retryable && !*emitted_output && cfg.provider != QLatin1String("fincept") &&

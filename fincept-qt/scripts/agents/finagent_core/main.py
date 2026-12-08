@@ -362,11 +362,13 @@ def main(args=None):
             config["model"]["api_key"]     = active_llm.get("api_key",     "")
             config["model"]["base_url"]    = raw_base_url
             config["model"]["temperature"] = active_llm.get("temperature", config["model"].get("temperature", 0.7))
-            config["model"]["max_tokens"]  = active_llm.get("max_tokens",  config["model"].get("max_tokens", 4096))
-            # 0 / negative means "no limit set" on the host side — never a valid
-            # request value (providers reject or truncate max_tokens: 0).
+            config["model"]["max_tokens"]  = active_llm.get("max_tokens",  config["model"].get("max_tokens"))
+            # 0 / negative means "no limit set" on the host side - never a valid
+            # request value (providers reject or truncate max_tokens: 0). Omit
+            # the key instead of inventing a 4096 cap: the provider/model
+            # default applies, and the host's resolved cap is not contradicted.
             if not isinstance(config["model"]["max_tokens"], (int, float)) or config["model"]["max_tokens"] <= 0:
-                config["model"]["max_tokens"] = 4096
+                config["model"].pop("max_tokens", None)
 
         # Enable streaming in params if flag is set
         if streaming:
