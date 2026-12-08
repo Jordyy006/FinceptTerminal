@@ -315,6 +315,7 @@ void AiResearchScreen::launch(bool diagnostic_mode) {
     agent_index_ = 0;
     agent_prompts_ = QJsonArray();
     agent_answers_ = QJsonObject();
+    prior_agents_.clear();
     session_id_.clear();
     run_->setEnabled(false);
     cancel_->setEnabled(true);
@@ -351,7 +352,9 @@ void AiResearchScreen::launch(bool diagnostic_mode) {
                     call_python(QStringLiteral("workspace_start"), kResearchAnalyst,
                                 {"workspace", "--action", "start", "--instrument", instrument,
                                  "--category", resolved_category,
-                                 "--timeframes", "H4,H1,M15,M5,M1"}, {},
+                                 "--timeframes", "H4,H1,M15,M5,M1",
+                                 "--as-of", context.value("as_of").toString(),
+                                 "--context-hash", context.value("context_hash").toString()}, {},
                                 [this](const QJsonObject& session) {
                                     session_id_ = session.value("id").toString();
                                     diagnostic(QStringLiteral("Workspace session created"), true,
@@ -361,6 +364,16 @@ void AiResearchScreen::launch(bool diagnostic_mode) {
                                                 {},
                                                 [this](const QJsonObject& plan) {
                                                     agent_prompts_ = plan.value("agents").toArray();
+                                                    // Later rounds are re-planned with the real
+                                                    // reports; the analysis round is not.
+                                                    const QJsonObject rounds = plan.value("team_config").toObject()
+                                                                                   .value("rounds").toObject();
+                                                    for (auto it = rounds.begin(); it != rounds.end(); ++it) {
+                                                        if (it.key() == QStringLiteral("analysis"))
+                                                            continue;
+                                                        for (const QJsonValue& value : it.value().toArray())
+                                                            prior_agents_.insert(value.toString());
+                                                    }
                                                     const bool ten = agent_prompts_.size() == 10;
                                                     diagnostic(QStringLiteral("Research plan contains 10 agents"),
                                                                ten, QString::number(agent_prompts_.size()));
@@ -401,11 +414,39 @@ void AiResearchScreen::start_next_agent() {
         return;
     }
     const QJsonObject entry = agent_prompts_.at(agent_index_).toObject();
-    current_agent_ = entry.value("agent").toString();
+    const QString agent = entry.value("agent").toString();
+    if (prior_agents_.contains(agent) && !agent_answers_.isEmpty()) {
+        // Re-plan this agent with the reports already produced: the Red Team
+        // must audit real answers, not a plan built before they existed.
+        const QString prior_path = temp_json(agent_answers_);
+        set_status(tr("Preparing %1 with the other agents' reports...").arg(agent));
+        call_python(QStringLiteral("research_plan_prior"), kResearchAnalyst,
+                    {"research-plan", "--context", QStringLiteral("@") + context_path_,
+                     "--agent", agent, "--prior", QStringLiteral("@") + prior_path}, {},
+                    [this, agent, entry](const QJsonObject& plan) {
+                        const QJsonArray agents = plan.value("agents").toArray();
+                        if (agents.isEmpty()) {
+                            set_status(tr("%1: empty prior plan - static prompt used.").arg(agent));
+                            dispatch_agent(agent, entry.value("messages").toArray());
+                            return;
+                        }
+                        dispatch_agent(agent, agents.at(0).toObject().value("messages").toArray());
+                    },
+                    [this, agent, entry](const QString& error) {
+                        set_status(tr("%1: prior reports unavailable (%2) - static prompt used.")
+                                       .arg(agent, error.left(120)));
+                        dispatch_agent(agent, entry.value("messages").toArray());
+                    });
+        return;
+    }
+    dispatch_agent(agent, entry.value("messages").toArray());
+}
+
+void AiResearchScreen::dispatch_agent(const QString& agent, const QJsonArray& messages) {
+    current_agent_ = agent;
     if (diagnostic_mode_ && agent_index_ == 0 && agent_retries_ == 0)
         diagnostic(QStringLiteral("First agent request dispatched"), true, current_agent_);
 
-    const QJsonArray messages = entry.value("messages").toArray();
     std::vector<ai_chat::ConversationMessage> history;
     QString user_message;
     for (const QJsonValue& value : messages) {
@@ -544,10 +585,24 @@ void AiResearchScreen::fail_stage(const QString& stage, const QString& error, bo
     if (mark_failed && !session_id_.isEmpty()) {
         const QString id = session_id_;
         session_id_.clear();
+        // Keep what happened in the session history: stage, error and the
+        // answers already collected, so a failed run stays inspectable.
+        QJsonObject partial;
+        partial.insert(QStringLiteral("stage"), stage);
+        partial.insert(QStringLiteral("error"), error);
+        partial.insert(QStringLiteral("agent"), current_agent_);
+        partial.insert(QStringLiteral("agent_index"), agent_index_);
+        partial.insert(QStringLiteral("answers"), agent_answers_);
+        const QString path = temp_json(partial);
         // Best effort: never recurse into another failure handler.
         call_python(QStringLiteral("workspace_save_failed"), kResearchAnalyst,
-                    {"workspace", "--action", "save", "--session", id, "--status", "failed"},
-                    {}, nullptr, nullptr);
+                    {"workspace", "--action", "save", "--session", id, "--status", "failed",
+                     "--result", QStringLiteral("@") + path},
+                    {},
+                    [this](const QJsonObject&) { load_history(); },
+                    [this](const QString&) { load_history(); });
+    } else {
+        load_history();
     }
 }
 

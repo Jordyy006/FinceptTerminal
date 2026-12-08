@@ -154,6 +154,41 @@ def test_evaluate_reports_expose_diagnostics():
     assert evaluated["decision"]["engine_version"]
 
 
+def test_workspace_history_filters_and_context_hash():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = str(Path(tmp) / "research.db")
+        code, pending = _call(["workspace", "--action", "start", "--db", db,
+                               "--instrument", "EURUSD", "--category", "auto",
+                               "--context-hash", "hash123"])
+        assert code == 0, pending
+        assert pending["context_hash"] == "hash123"
+        code, done = _call(["workspace", "--action", "start", "--db", db,
+                            "--instrument", "XAUUSD", "--category", "auto"])
+        assert code == 0, done
+        code, saved = _call(["workspace", "--action", "save", "--db", db,
+                             "--session", done["id"], "--status", "completed"])
+        assert code == 0 and saved["status"] == "completed", saved
+        code, listed = _call(["workspace", "--action", "list", "--db", db,
+                              "--status", "pending"])
+        assert code == 0, listed
+        assert [s["id"] for s in listed["sessions"]] == [pending["id"]]
+        code, everything = _call(["workspace", "--action", "list", "--db", db])
+        assert {s["id"] for s in everything["sessions"]} == {pending["id"], done["id"]}
+
+
+def test_research_plan_cli_with_prior():
+    code, context = _call(["context", "--data", "-", "--as-of", END,
+                           "--category", "auto"], _frames_payload())
+    assert code == 0, context
+    prior_path = _write({"bull_researcher": _raw_report("bull_researcher")})
+    code, plan = _call(["research-plan", "--context", "@" + _write(context),
+                        "--agent", "red_team", "--prior", "@" + prior_path])
+    assert code == 0, plan
+    assert [a["agent"] for a in plan["agents"]] == ["red_team"]
+    joined = " ".join(m["content"] for m in plan["agents"][0]["messages"])
+    assert "PRIOR AGENT REPORTS" in joined
+
+
 def test_context_cli_refuses_explicit_mismatch():
     code, data = _call(["context", "--data", "-", "--instrument", "EURUSD",
                         "--category", "synthetic"], _frames_payload())

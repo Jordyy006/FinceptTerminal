@@ -12,6 +12,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QSet>
 #include <QStringList>
 #include <QVariantMap>
 #include <QVector>
@@ -53,6 +54,7 @@ class AiResearchScreen : public QWidget {
     void start_research() { launch(false); }
     void run_diagnostics() { launch(true); }
     void start_next_agent();
+    void dispatch_agent(const QString& agent, const QJsonArray& messages);
     void on_llm_finished(const fincept::ai_chat::LlmResponse& response);
     void evaluate();
     void cancel_research();
@@ -74,6 +76,7 @@ class AiResearchScreen : public QWidget {
     QVector<QVariantMap> catalog_;
     QJsonArray agent_prompts_;
     QJsonObject agent_answers_;
+    QSet<QString> prior_agents_; // debate/closing/synthesis: re-planned with the real reports
     int agent_index_ = 0;
     int agent_retries_ = 0;
     bool cancelled_ = false;

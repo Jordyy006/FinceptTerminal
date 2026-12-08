@@ -272,6 +272,76 @@ def test_engine_version_is_reported_by_plan_and_decision():
     assert synthesize(ctx(), {}, [])["engine_version"] == ENGINE_VERSION
 
 
+def test_invalidation_contract_accepts_objects_and_rejects_sentinels():
+    good = report("smc_analyst", invalidations=[
+        {"scenario": "bearish_continuation", "event": "break above protected level",
+         "level": 69884.22, "timeframe": "H4"}])
+    assert validate_report(good, "smc_analyst", ctx())["ok"] is True
+    no_scenario = report("smc_analyst", invalidations=[{"event": "break above"}])
+    assert any("scenario" in e for e in
+               validate_report(no_scenario, "smc_analyst", ctx())["errors"])
+    sentinel = report("smc_analyst", invalidations=["NOT_APPLICABLE"])
+    assert any("sentinel" in e for e in
+               validate_report(sentinel, "smc_analyst", ctx())["errors"])
+
+
+def test_synthesizer_filters_sentinels_and_merges_paraphrases():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["bull_researcher"]["payload"].update(
+        findings=["bull"], scenarios={"bullish": ["x"], "bearish": ["y"]},
+        invalidations=["NOT_APPLICABLE", "Break above protected level 69884.22"])
+    reports["bear_researcher"]["payload"].update(
+        findings=["bear"], scenarios={"bullish": [], "bearish": ["local rejection"]},
+        invalidations=["Close above protected_level 69884.22",
+                       {"scenario": "bearish_invalidation", "event": "acceptance above supply",
+                        "level": 69884.22, "timeframe": "H4"}])
+    result = synthesize(ctx(), reports, [])
+    assert all("NOT_APPLICABLE" not in text for text in result["invalidations"])
+    group = next(g for g in result["invalidations_grouped"] if "69884.22" in g["levels"])
+    assert len(group["variants"]) == 3, group
+    assert group["agents"] == ["bull_researcher", "bear_researcher"]
+    # bull declared both scenarios -> unspecified, dropped when a real
+    # scenario exists; bear declared one; the object is explicit.
+    assert set(group["scenarios"]) == {"bearish", "bearish_invalidation"}, group
+    assert group["timeframes"] == ["H4"]
+
+
+def test_plan_with_prior_feeds_other_reports_to_red_team():
+    prior = {"bull_researcher": {"payload": report("bull_researcher",
+                                                   findings=["H4 support holds"]),
+                                 "validation": {"ok": True}}}
+    plan = plan_research(ctx(), agents=["red_team"], prior=prior)
+    assert [a["agent"] for a in plan["agents"]] == ["red_team"]
+    user = plan["agents"][0]["messages"][1]["content"]
+    assert "PRIOR AGENT REPORTS" in user
+    assert "H4 support holds" in user
+    assert "bull_researcher" in user
+
+
+def test_case_framing_distinguishes_correction_and_continuation():
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["bull_researcher"]["payload"]["findings"] = [
+        "M5 CHoCH is a bullish correction inside the H4 bearish structure"]
+    reports["bear_researcher"]["payload"]["findings"] = [
+        "H4 bearish continuation while the protected level holds"]
+    result = synthesize(ctx(bias="bearish"), reports, [])
+    assert result["case_framing"]["htf_bias"] == "bearish"
+    assert result["case_framing"]["bull_case_kind"] == "correction"
+    assert result["case_framing"]["bear_case_kind"] == "continuation"
+
+
+def test_trace_reports_meta_availability():
+    reports = {"bull_researcher": {"payload": report("bull_researcher"),
+                                   "validation": {"ok": True},
+                                   "execution": {"status": "success", "provider": "p",
+                                                 "model": "m", "retry_count": 0}}}
+    trace = {row["agent_id"]: row for row in synthesize(ctx(), reports, [])["agent_trace"]}
+    assert trace["bull_researcher"]["meta_available"] is True
+    assert trace["bull_researcher"]["provider"] == "p"
+    assert trace["smc_analyst"]["meta_available"] is False
+    assert trace["smc_analyst"]["provider"] is None
+
+
 def test_synthesizer_trace_marks_missing_agents_not_run():
     reports = {"bull_researcher": {"payload": report("bull_researcher"),
                                    "validation": {"ok": True}}}

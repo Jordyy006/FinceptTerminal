@@ -683,6 +683,83 @@ moteur SMC/MTF/Validator. Les 211 tests prouvent les contrats couverts, pas
 que les dix modèles produisent des rapports conformes en conditions réelles :
 cela reste à démontrer par un run complet avec un provider LLM réel.
 
+## 22. P3.13 - Cross-Agent Intelligence & Scenario Integrity
+
+### 22.1 Métadonnées LLM (P0)
+
+Les champs `provider/model/started_at/completed_at/response_chars/retry_count`
+étaient nuls parce que l'exe installé est antérieur à l'enveloppe C++ (le
+Python déployé, lui, sait déjà la lire). Rien n'est rempli artificiellement :
+`agent_trace` expose désormais `meta_available` (false = l'hôte n'a rien
+envoyé), et les champs restent null. Le prochain build Windows les renseignera.
+
+### 22.2 Red Team réellement inter-agents (P1)
+
+Le plan statique était généré avant toute réponse : Red Team ne voyait donc
+jamais les autres rapports. Ajouts :
+
+- `plan_research(..., prior=...)` et CLI
+  `research-plan --agent <id> --prior <json>` ;
+- `agent_prompt()` compacte les enveloppes hôte (`{response, ...}`) et les
+  entrées bibliothèque (`{payload, ...}`) en substance seulement, sous le
+  titre `PRIOR AGENT REPORTS (claims from other agents - audit them...)` ;
+- `AiResearchScreen` re-planifie les agents des rounds debate/closing/
+  synthesis (lus dans `team_config.rounds`) avec les réponses déjà obtenues ;
+  l'enveloppe brute n'est jamais transmise. En cas d'échec de re-planification,
+  le prompt statique est utilisé et l'état est affiché (pas de dégradation
+  silencieuse).
+
+### 22.3 Invalidations structurées et dédupliquées (P1/P2)
+
+- Contrat : `invalidations` accepte une chaîne ou un objet
+  `{scenario, event, level, timeframe}`. Le validateur exige `scenario` et
+  (`event` ou `level`) pour un objet, et refuse les sentinelles
+  (`NOT_APPLICABLE`, `N/A`, `none`, …).
+- Taxonomie proposée aux agents : `bearish_continuation`,
+  `bearish_invalidation`, `bullish_reversal`, `bullish_correction`,
+  `execution_timing`.
+- Regroupement : identité canonique `direction:niveaux` (ex.
+  `above:69884.22`), ce qui fusionne les paraphrases
+  « Break above… », « Close above… », « Breach above… ». Les textes sans
+  niveau restent séparés (fusion = deviner).
+- Attribution de scénario : scénario explicite de l'objet, sinon l'unique
+  scénario déclaré par l'agent, sinon `unspecified` - jamais les deux à la
+  fois. `unspecified` disparaît d'un groupe dès qu'un scénario réel existe.
+- Chaque groupe porte `agents`, `scenarios`, `events`, `levels`,
+  `timeframes`, `variants`.
+- `NOT_APPLICABLE` est aussi filtré à la construction de `invalidations`.
+
+### 22.4 Restitution Bull/Bear (P2)
+
+`case_framing {htf_bias, bull_case_kind, bear_case_kind, note}` distingue
+`correction`, `reversal`, `continuation`, `unclassified`, dérivé du texte
+des agents et déclaré comme tel. `bull_case`/`bear_case` restent les listes
+brutes validées.
+
+### 22.5 Historique exploitable
+
+- `workspace start` enregistre `--as-of` et `--context-hash` (l'écran les
+  transmet depuis le Market Context).
+- `workspace list --status <statut>` filtre l'historique (`--status` n'a
+  plus de valeur par défaut ; `save` applique `completed` si absent).
+- En cas d'échec, la session est marquée `failed` **avec un résultat
+  partiel** `{stage, error, agent, agent_index, answers}` : l'historique de
+  l'écran permet de rouvrir ce qui s'est réellement passé.
+
+### 22.6 Tests
+
+- `test_invalidation_contract_accepts_objects_and_rejects_sentinels`
+- `test_synthesizer_filters_sentinels_and_merges_paraphrases`
+- `test_plan_with_prior_feeds_other_reports_to_red_team`
+- `test_case_framing_distinguishes_correction_and_continuation`
+- `test_trace_reports_meta_availability`
+- `test_workspace_history_filters_and_context_hash`
+- `test_research_plan_cli_with_prior`
+
+Suite complète : **218 tests Python verts**. Aucun run CI lancé. Le C++ de
+re-planification et d'enveloppe n'entre dans l'exe qu'au prochain build
+Windows ; les scripts Python sont déployables immédiatement.
+
 ### 16.2 Architecture AgentService / LlmService - décision documentée
 
 L'écran appelle `LlmService::chat_streaming` agent par agent au lieu de passer

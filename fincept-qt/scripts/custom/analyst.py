@@ -318,7 +318,12 @@ def _context_from_args(args) -> dict:
 def cmd_research_plan(args) -> dict:
     context = _context_from_args(args)
     agents = [a.strip() for a in args.agents.split(",") if a.strip()] if args.agents else None
-    plan = plan_research(context, agents=agents, max_chars=args.max_chars)
+    if getattr(args, "agent", None):
+        agents = [args.agent]
+    prior = _read_payload(args.prior) if getattr(args, "prior", None) else None
+    if prior is not None and not isinstance(prior, dict):
+        raise ValueError("--prior must be {agent: report or response}")
+    plan = plan_research(context, agents=agents, max_chars=args.max_chars, prior=prior)
     plan["team_config"] = team_config()
     return plan
 
@@ -449,13 +454,15 @@ def cmd_workspace(args) -> dict:
             timeframes = [t.strip() for t in (args.timeframes or "").split(",") if t.strip()]
             # "auto" is resolved here: the stored session keeps a real category.
             category = resolve_category(args.instrument, args.category)["category"]
-            return _session_payload(ws.start(args.instrument, category, timeframes, args.as_of or ""))
+            return _session_payload(ws.start(args.instrument, category, timeframes,
+                                            args.as_of or "", args.context_hash or ""))
         if args.action == "save":
             result = _read_payload(args.result) if args.result else None
-            saved = _session_payload(ws.save(args.session, result=result, status=args.status))
+            saved = _session_payload(ws.save(args.session, result=result,
+                                             status=args.status or "completed"))
             return saved or {"error": "session not found"}
         if args.action == "list":
-            sessions = [_session_payload(s) for s in ws.list(limit=args.limit)]
+            sessions = [_session_payload(s) for s in ws.list(limit=args.limit, status=args.status)]
             return {"sessions": sessions, "db": ws.path}
         if args.action == "get":
             return _session_payload(ws.get(args.session)) or {"error": "session not found"}
@@ -634,6 +641,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("research-plan", help=COMMANDS["research-plan"])
     add_context_args(p)
     p.add_argument("--agents", default=None, help="comma-separated agent ids")
+    p.add_argument("--agent", default=None, help="plan this agent only")
+    p.add_argument("--prior", default=None,
+                   help="JSON reports already produced ({agent: report}, - or @file)")
     p.add_argument("--max-chars", type=int, default=6000)
     p.set_defaults(func=cmd_research_plan)
 
@@ -654,8 +664,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--db", default=None)
     p.add_argument("--session", default=None)
     p.add_argument("--result", default=None, help="JSON result for the save action")
-    p.add_argument("--status", default="completed",
-                   choices=("pending", "running", "completed", "cancelled", "failed"))
+    p.add_argument("--status", default=None,
+                   choices=("pending", "running", "completed", "cancelled", "failed"),
+                   help="save status (default completed) or list filter")
+    p.add_argument("--context-hash", default=None)
     p.add_argument("--instrument", default="Volatility 75 Index")
     p.add_argument("--category", default="auto",
                    choices=("auto", "fx", "index", "commodity", "synthetic", "crypto"))

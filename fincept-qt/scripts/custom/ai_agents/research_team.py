@@ -53,14 +53,21 @@ def team_config(models: dict | None = None) -> dict:
     }
 
 
-def plan_research(context: dict, agents=None, max_chars: int = 6000) -> dict:
-    """Prompt plan without any model call (useful for the host and the CLI)."""
+def plan_research(context: dict, agents=None, max_chars: int = 6000,
+                  prior: dict | None = None) -> dict:
+    """Prompt plan without any model call (useful for the host and the CLI).
+
+    `prior` carries the reports already produced in this run. The host
+    re-plans a later-round agent (debate, closing, synthesis) with it so the
+    Red Team really sees the other agents' answers instead of a static plan
+    built before any of them existed.
+    """
     agents = agents or ROLES
     return {
         "engine_version": ENGINE_VERSION,
         "context_hash": context.get("context_hash"),
         "as_of": context.get("as_of"),
-        "agents": [{"agent": agent, "messages": agent_prompt(agent, context, None, max_chars)}
+        "agents": [{"agent": agent, "messages": agent_prompt(agent, context, prior, max_chars)}
                    for agent in agents],
     }
 

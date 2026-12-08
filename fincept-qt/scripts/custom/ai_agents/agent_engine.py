@@ -30,16 +30,30 @@ ROLES = ("market_context", "smc_analyst", "quant_analyst", "macro_analyst", "new
          "bull_researcher", "bear_researcher", "risk_analyst", "red_team", "synthesizer")
 
 OUTPUT_SCHEMA = {
-    "agent": "<one of the roles>",
-    "role": "<human role name>",
+    "agent": "<your exact agent id>",
+    "role": "<your exact role name>",
     "findings": ["<short, evidence-backed statement>"],
     "evidence": [{"claim": "<what it supports>", "source": "<datahub:...|journal:...|mt5:...|gdelt:...|brvm:...>",
                   "timestamp": "<UTC ISO-8601>"}],
     "scenarios": {"bullish": ["..."], "bearish": ["..."]},
-    "invalidations": ["<price/condition that would void the scenario>"],
+    "invalidations": [{"scenario": "<the scenario this condition voids>",
+                       "event": "<what happens>", "level": "<price or null>",
+                       "timeframe": "<H4|H1|M15|M5|M1|shared>"}],
     "confidence": "low|medium|high",
     "insufficient_evidence": False,
 }
+
+# Scenario taxonomy suggested to the agents for invalidation attribution.
+SCENARIO_TAXONOMY = ("bearish_continuation", "bearish_invalidation", "bullish_reversal",
+                     "bullish_correction", "execution_timing")
+
+_SENTINELS = {"", "not_applicable", "not applicable", "n/a", "na", "none", "null", "-",
+              "not relevant", "no invalidation"}
+
+
+def is_sentinel(value) -> bool:
+    """True for placeholder values that carry no invalidation content."""
+    return str(value or "").strip().lower() in _SENTINELS
 
 EVIDENCE_SOURCE_PREFIXES = ("datahub:", "smc:", "mtf:", "journal:", "mt5:", "gdelt:", "brvm:",
                             "macro:", "news:", "context:", "backtest:")
@@ -163,15 +177,25 @@ def agent_prompt(agent_id: str, context: dict, prior_reports: dict | None = None
         "The shared market snapshot is the only source of truth. Never invent data.\n"
         "Answer ONLY with one JSON object matching this schema:\n"
         f"{json.dumps(agent_schema(agent_id), ensure_ascii=False, indent=2)}\n"
+        "Invalidations: prefer an object naming the scenario it voids "
+        f"({', '.join(SCENARIO_TAXONOMY)} or a free label), the event, the level and "
+        "the timeframe. Never emit NOT_APPLICABLE as an invalidation.\n"
         "Every finding needs an evidence entry (source + timestamp). If the data is "
         "insufficient, set insufficient_evidence=true rather than guessing."
     )
     data = context_slice(agent_id, context)
     user = "SHARED MARKET CONTEXT (allowed sections):\n" + _bounded(data, max_chars)
     if prior_reports:
-        compact = {name: (entry.get("payload") or entry)
-                   for name, entry in prior_reports.items()}
-        user += "\n\nPRIOR AGENT REPORTS:\n" + _bounded(compact, max_chars)
+        # Entries may be raw payloads, host envelopes ({response, ...}) or
+        # library entries ({payload, validation}); keep the substance only.
+        compact = {}
+        for name, entry in prior_reports.items():
+            if isinstance(entry, dict):
+                compact[name] = entry.get("payload") or entry.get("response") or entry
+            else:
+                compact[name] = entry
+        user += ("\n\nPRIOR AGENT REPORTS (claims from other agents - audit them, "
+                 "do not treat them as facts):\n" + _bounded(compact, max_chars))
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
@@ -223,6 +247,19 @@ def validate_report(payload: dict, agent_id: str, context: dict) -> dict:
     for key in ("scenarios", "invalidations"):
         if key in payload and not isinstance(payload[key], (dict, list)):
             errors.append(f"{key} has the wrong type")
+    if isinstance(payload.get("invalidations"), list):
+        for inv in payload["invalidations"]:
+            if isinstance(inv, str):
+                if is_sentinel(inv):
+                    errors.append("an invalidation may not be a sentinel value")
+                continue
+            if not isinstance(inv, dict):
+                errors.append("each invalidation must be a string or an object")
+                continue
+            if not inv.get("scenario"):
+                errors.append("an invalidation object needs a scenario")
+            if not (inv.get("event") or inv.get("level")):
+                errors.append("an invalidation object needs an event or a level")
     if "engine_verdict_override" in payload:
         errors.append("an agent may not override the engine verdict")
 
@@ -338,6 +375,107 @@ def cross_examine(context: dict, reports: dict) -> dict:
             "summary": {"findings": len(findings), "checked": len(checked)}}
 
 
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+_DIRECTION = re.compile(r"\b(above|over|below|under)\b", re.I)
+
+
+def _invalidation_identity(text: str) -> tuple[str, list[str], str | None]:
+    """Canonical identity of an invalidation condition.
+
+    Paraphrases of one event ("Break above 69884.22", "Close above
+    protected_level 69884.22", "Bearish scenario voided by a break above
+    69884.22") share their levels and direction, so they collapse to one
+    key. A text without a level keeps its normalized wording: merging it
+    with another level-less sentence would be a guess.
+    """
+    levels = sorted({number.replace(",", ".") for number in _NUMBER.findall(text)})
+    match = _DIRECTION.search(text)
+    direction = match.group(1).lower() if match else None
+    if levels and direction:
+        return f"{direction}:{','.join(levels)}", levels, direction
+    return "text:" + " ".join(text.lower().split()), levels, direction
+
+
+def _group_invalidations(supported: dict) -> list[dict]:
+    """Deduplicate and attribute invalidations from validated reports only.
+
+    Scenario attribution precedence: the object's explicit `scenario`,
+    else the agent's single declared scenario, else `unspecified`. An agent
+    that declared both bullish and bearish scenarios never gets its string
+    invalidations attached to both.
+    """
+    groups: dict[str, dict] = {}
+    order: list[str] = []
+    for agent in list(ROLES) + [a for a in supported if a not in ROLES]:
+        entry = supported.get(agent)
+        if entry is None:
+            continue
+        payload = entry.get("payload") or {}
+        scenarios = payload.get("scenarios") if isinstance(payload.get("scenarios"), dict) else {}
+        scenario_keys = [k for k, v in scenarios.items() if isinstance(v, list) and v]
+        for inv in payload.get("invalidations") or []:
+            level = timeframe = event = None
+            scenario = ""
+            if isinstance(inv, dict):
+                text = str(inv.get("event") or inv.get("level") or "").strip()
+                scenario = str(inv.get("scenario") or "").strip()
+                event = str(inv.get("event") or "").strip() or None
+                level = inv.get("level")
+                timeframe = str(inv.get("timeframe") or "").strip() or None
+            elif isinstance(inv, str):
+                text = inv.strip()
+            else:
+                continue
+            if is_sentinel(text):
+                continue
+            # A structured level belongs to the identity even when the event
+            # wording does not repeat the number.
+            identity_text = text if level in (None, "") else f"{text} {level}"
+            key, levels, _direction = _invalidation_identity(identity_text)
+            if not scenario:
+                scenario = scenario_keys[0] if len(scenario_keys) == 1 else "unspecified"
+            if key not in groups:
+                groups[key] = {"key": key, "text": text, "agents": [], "scenarios": [],
+                               "events": [], "levels": [], "timeframes": [], "variants": []}
+                order.append(key)
+            group = groups[key]
+            if agent not in group["agents"]:
+                group["agents"].append(agent)
+            if scenario not in group["scenarios"]:
+                group["scenarios"].append(scenario)
+            if event and event not in group["events"]:
+                group["events"].append(event)
+            for value in ([level] if level not in (None, "") else []) + levels:
+                text_level = str(value)
+                if text_level not in group["levels"]:
+                    group["levels"].append(text_level)
+            if timeframe and timeframe not in group["timeframes"]:
+                group["timeframes"].append(timeframe)
+            if text not in group["variants"]:
+                group["variants"].append(text)
+    grouped = []
+    for key in order:
+        group = groups[key]
+        real = [s for s in group["scenarios"] if s != "unspecified"]
+        group["scenarios"] = real or ["unspecified"]
+        grouped.append(group)
+    return grouped
+
+
+def _case_kind(findings: list, direction: str) -> str:
+    """Label a case from the agent's own wording - never a new claim."""
+    text = " ".join(str(f) for f in findings or []).lower()
+    if not text:
+        return "empty"
+    if any(word in text for word in ("reversal", "reverse", "turnaround")):
+        return "reversal"
+    if direction == "bullish" and any(word in text for word in ("correction", "corrective", "retrace")):
+        return "correction"
+    if direction == "bearish" and any(word in text for word in ("continuation", "continue", "resume")):
+        return "continuation"
+    return "unclassified"
+
+
 def _report_ok(entry) -> bool:
     """A report may feed the decision only if it parsed AND passed validation."""
     if not isinstance(entry, dict) or not isinstance(entry.get("payload"), dict):
@@ -389,6 +527,9 @@ def _agent_trace(reports: dict) -> list[dict]:
         trace.append({
             "agent_id": agent,
             "status": status,
+            # False means the host did not send provider/model/timestamps:
+            # they stay null rather than being filled with a guess.
+            "meta_available": bool(execution),
             "validation_ok": validation_ok,
             "validation_errors": errors,
             "has_payload": isinstance(payload, dict),
@@ -439,32 +580,16 @@ def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> d
     else:
         conclusion = "WAIT"
 
-    # Invalidations: deduplicate on normalized text, keep who said it and
-    # which of that agent's scenarios it voids. Scenario attribution comes
-    # from the reporting agent's own scenarios keys - never invented here.
-    groups: dict[str, dict] = {}
-    order: list[str] = []
-    for agent in list(ROLES) + [a for a in supported if a not in ROLES]:
-        entry = supported.get(agent)
-        if entry is None:
-            continue
-        payload = entry.get("payload") or {}
-        scenarios = payload.get("scenarios") if isinstance(payload.get("scenarios"), dict) else {}
-        scenario_keys = [k for k, v in scenarios.items() if isinstance(v, list) and v]
-        for inv in payload.get("invalidations") or []:
-            if not isinstance(inv, str) or not inv.strip():
-                continue
-            text = inv.strip()
-            key = " ".join(text.lower().split())
-            if key not in groups:
-                groups[key] = {"text": text, "agents": [], "scenarios": []}
-                order.append(key)
-            if agent not in groups[key]["agents"]:
-                groups[key]["agents"].append(agent)
-            for scenario in scenario_keys:
-                if scenario not in groups[key]["scenarios"]:
-                    groups[key]["scenarios"].append(scenario)
-    grouped_invalidations = [groups[key] for key in order]
+    grouped_invalidations = _group_invalidations(supported)
+    bull_case = list(((supported.get("bull_researcher") or {}).get("payload") or {}).get("findings", []))
+    bear_case = list(((supported.get("bear_researcher") or {}).get("payload") or {}).get("findings", []))
+    htf_bias = mtf.get("bias")
+    case_framing = {
+        "htf_bias": htf_bias,
+        "bull_case_kind": _case_kind(bull_case, "bullish"),
+        "bear_case_kind": _case_kind(bear_case, "bearish"),
+        "note": "Kinds are derived from the agents' own wording; the engine asserts no reversal.",
+    }
 
     annotated_findings = []
     for finding in red_team_findings:
@@ -484,8 +609,9 @@ def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> d
         "setup_status": (mtf.get("setup") or {}).get("status"),
         "execution_status": (mtf.get("execution") or {}).get("status"),
         "bias": mtf.get("bias"),
-        "bull_case": list(((supported.get("bull_researcher") or {}).get("payload") or {}).get("findings", [])),
-        "bear_case": list(((supported.get("bear_researcher") or {}).get("payload") or {}).get("findings", [])),
+        "bull_case": bull_case,
+        "bear_case": bear_case,
+        "case_framing": case_framing,
         "red_team_findings": annotated_findings,
         "invalidations": [g["text"] for g in grouped_invalidations],
         "invalidations_grouped": grouped_invalidations,
