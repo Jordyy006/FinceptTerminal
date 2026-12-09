@@ -1,6 +1,7 @@
 #include "monitor/MonitorEventStore.h"
 
 #include "monitor/MonitorSchema.h"
+#include "monitor/MonitorTypes.h"
 
 #include <QDateTime>
 #include <QJsonDocument>

@@ -1,6 +1,7 @@
 #include "monitor/MonitorNotificationStore.h"
 
 #include "monitor/MonitorSchema.h"
+#include "monitor/MonitorTypes.h"
 
 #include <QDateTime>
 #include <QSqlError>
