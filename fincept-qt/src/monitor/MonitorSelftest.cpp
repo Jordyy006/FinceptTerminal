@@ -162,8 +162,11 @@ void test_watch_store() {
 
             MonitorInstrument again;
             again.symbol = QStringLiteral("EURUSD");
+            again.timeframes = {QStringLiteral("H4"), QStringLiteral("M1")};
+            const auto updated = store.upsert(again);
             check("same symbol updates in place",
-                  store.upsert(again).value().id == eurusd_id);
+                  updated.is_ok() && updated.value().id == eurusd_id,
+                  updated.is_ok() ? QString() : QString::fromStdString(updated.error()));
             check("still two rows", store.list().value().size() == 2);
             check("unknown id is an error", store.remove(QStringLiteral("nope")).is_err());
         }

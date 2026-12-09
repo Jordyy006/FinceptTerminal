@@ -111,7 +111,9 @@ Result<MonitorInstrument> MonitorWatchStore::upsert(const MonitorInstrument& ins
         "INSERT INTO monitor_watch "
         "(id, symbol, category, timeframes, enabled, sort_order, created_at, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(id) DO UPDATE SET symbol=excluded.symbol, category=excluded.category, "
+        // symbol is the natural key: targeting id would still violate
+        // UNIQUE(symbol) on the same insert. The id is never rewritten.
+        "ON CONFLICT(symbol) DO UPDATE SET category=excluded.category, "
         "timeframes=excluded.timeframes, enabled=excluded.enabled, sort_order=excluded.sort_order, "
         "updated_at=excluded.updated_at"));
     query.addBindValue(row.id);
