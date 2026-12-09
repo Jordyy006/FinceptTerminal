@@ -508,8 +508,9 @@ void ResearchSessionRunner::save_evaluation(const QJsonObject& result) {
                 {"workspace", "--action", "save", "--session", session_id_,
                  "--result", QStringLiteral("@") + result_path},
                 {},
-                [this](const QJsonObject& saved) {
-                    emit saved(session_id_, saved.value("status").toString());
+                [this](const QJsonObject& payload) {
+                    // `saved` would shadow the signal of the same name.
+                    emit saved(session_id_, payload.value("status").toString());
                     finish_run();
                 },
                 [this](const QString& error) {

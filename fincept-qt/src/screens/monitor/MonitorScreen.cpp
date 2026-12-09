@@ -569,7 +569,7 @@ QString MonitorScreen::selected_symbol() const {
 }
 
 void MonitorScreen::refresh_watchlist() {
-    const auto rows = monitor::MonitorWatchRepository::instance().list_all();
+    const auto rows = MonitorWatchRepository::instance().list_all();
     instruments_ = rows.is_ok() ? rows.value() : QVector<monitor::MonitorInstrument>{};
     health_ = monitor::MonitorCoordinator::instance().health_all();
 
@@ -673,7 +673,7 @@ void MonitorScreen::refresh_watchlist() {
 }
 
 void MonitorScreen::refresh_events() {
-    const auto rows = monitor::MonitorEventRepository::instance().recent(200);
+    const auto rows = MonitorEventRepository::instance().recent(200);
     if (rows.is_err())
         return;
     events_.clear();
@@ -737,7 +737,7 @@ void MonitorScreen::refresh_events() {
 }
 
 void MonitorScreen::refresh_qualifications() {
-    const auto rows = monitor::MonitorQualificationRepository::instance().recent(100);
+    const auto rows = MonitorQualificationRepository::instance().recent(100);
     if (rows.is_err())
         return;
     qualifications_ = rows.value();
@@ -773,7 +773,7 @@ void MonitorScreen::refresh_qualifications() {
 }
 
 void MonitorScreen::refresh_research() {
-    const auto rows = monitor::MonitorQualificationRepository::instance().jobs({}, 100);
+    const auto rows = MonitorQualificationRepository::instance().jobs({}, 100);
     if (rows.is_err())
         return;
     jobs_.clear();
@@ -781,11 +781,11 @@ void MonitorScreen::refresh_research() {
     QStringList signature;
     for (const auto& job : rows.value()) {
         signature << job.id << job.state;
-        job_by_qualification_.insert(
-            job.qualificationId,
-            QJsonObject{{QStringLiteral("state"), job.state},
-                        {QStringLiteral("session_id"), job.sessionId},
-                        {QStringLiteral("profile"), job.profile}});
+        QJsonObject job_row;
+        job_row.insert(QStringLiteral("state"), job.state);
+        job_row.insert(QStringLiteral("session_id"), job.sessionId);
+        job_row.insert(QStringLiteral("profile"), job.profile);
+        job_by_qualification_.insert(job.qualificationId, job_row);
     }
     if (last_signature_.value(QStringLiteral("jobs")) == signature.join(QLatin1Char('|')))
         return;
@@ -856,7 +856,7 @@ void MonitorScreen::refresh_notifications() {
 
 void MonitorScreen::refresh_budget() {
     const QString day = today_utc();
-    const auto summary = monitor::MonitorQualificationRepository::instance().budget_summary(day);
+    const auto summary = MonitorQualificationRepository::instance().budget_summary(day);
     if (summary.is_err())
         return;
     const QJsonObject data = summary.value();
@@ -926,7 +926,7 @@ void MonitorScreen::refresh_summary() {
             ++validated;
     }
     int running = 0, pending = 0;
-    const auto jobs = monitor::MonitorQualificationRepository::instance().jobs({}, 100);
+    const auto jobs = MonitorQualificationRepository::instance().jobs({}, 100);
     if (jobs.is_ok()) {
         for (const auto& job : jobs.value()) {
             if (job.state == QStringLiteral("running"))
@@ -1028,8 +1028,8 @@ void MonitorScreen::show_qualification(const QString& id) {
     }
     if (full_id.isEmpty())
         return;
-    const auto row = monitor::MonitorQualificationRepository::instance().get(full_id);
-    const auto history = monitor::MonitorQualificationRepository::instance().history_count(full_id);
+    const auto row = MonitorQualificationRepository::instance().get(full_id);
+    const auto history = MonitorQualificationRepository::instance().history_count(full_id);
     if (row.is_err()) {
         qualification_detail_->setPlainText(QString::fromStdString(row.error()));
         return;
