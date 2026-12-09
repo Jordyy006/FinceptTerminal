@@ -122,11 +122,11 @@ Result<MonitorEventStore::RecordResult> MonitorEventStore::record(const MonitorE
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
         query.addBindValue(event.eventId);
         query.addBindValue(event.dedupKey);
-        query.addBindValue(event.instrument);
-        query.addBindValue(event.category);
-        query.addBindValue(event.timeframe);
-        query.addBindValue(event.eventType);
-        query.addBindValue(event.direction);
+        query.addBindValue(sql_text(event.instrument));
+        query.addBindValue(sql_text(event.category));
+        query.addBindValue(sql_text(event.timeframe));
+        query.addBindValue(sql_text(event.eventType));
+        query.addBindValue(sql_text(event.direction));
         query.addBindValue(optional_number(event.level));
         query.addBindValue(optional_number(event.zoneLow));
         query.addBindValue(optional_number(event.zoneHigh));
@@ -136,7 +136,7 @@ Result<MonitorEventStore::RecordResult> MonitorEventStore::record(const MonitorE
         query.addBindValue(event.sourceTopic);
         query.addBindValue(event.sourceComponent);
         query.addBindValue(event.sourceReference);
-        query.addBindValue(event.confirmationStatus);
+        query.addBindValue(sql_text(event.confirmationStatus));
         query.addBindValue(event.candleClosed ? 1 : 0);
         query.addBindValue(json_text(event.dataQuality));
         query.addBindValue(event.priority);

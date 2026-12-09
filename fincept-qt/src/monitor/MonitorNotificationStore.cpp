@@ -80,9 +80,10 @@ Result<bool> MonitorNotificationStore::insert(const NotificationRecord& record) 
         "priority, title, message, reference_type, reference_id, status, created_at) "
         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dedup_key) DO NOTHING"));
     for (const QVariant& value :
-         QVariantList{record.id, record.dedupKey, record.symbol, record.category,
+         QVariantList{record.id, sql_text(record.dedupKey), record.symbol,
+                      sql_text(record.category),
                       record.eventType, record.priority, record.title, record.message,
-                      record.referenceType, record.referenceId, record.status,
+                      record.referenceType, record.referenceId, sql_text(record.status),
                       record.createdAt.isEmpty() ? now_iso() : record.createdAt})
         query.addBindValue(value);
     if (!query.exec())

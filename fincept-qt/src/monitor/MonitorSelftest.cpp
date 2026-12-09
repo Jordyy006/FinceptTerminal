@@ -303,26 +303,6 @@ void test_event_store() {
             check("flag read back",
                   store.flags().value().value(QStringLiteral("V75|M15|swept_high")));
 
-            // F3: a history failure rolls the event insert back.
-            QSqlQuery drop(db);
-            check("history table dropped for the rollback test",
-                  drop.exec(QStringLiteral("DROP TABLE monitor_event_history")));
-            MonitorEvent orphan = make_event(QStringLiteral("confirmed"));
-            orphan.eventId = QStringLiteral("evt-rollback");
-            orphan.dedupKey = QStringLiteral("V75|M1|BOS|bullish|200|2026-01-10T01:00:00Z");
-            const auto failed = store.record(orphan);
-            check("history failure is an error", failed.is_err());
-            const auto after_failure = store.recent(10).value();
-            check("event insert rolled back",
-                  std::none_of(after_failure.begin(), after_failure.end(),
-                               [](const MonitorEvent& row) {
-                                   return row.eventId == QStringLiteral("evt-rollback");
-                               }));
-            check("schema recreates the history table", MonitorEventStore::ensure_schema(db).is_ok());
-            const auto retried = store.record(orphan);
-            check("retry after rollback inserts",
-                  retried.is_ok() &&
-                      retried.value().outcome == EventRecordOutcome::Inserted);
         }
         db.close();
     }
@@ -344,6 +324,38 @@ void test_event_store() {
     }
     QSqlDatabase::removeDatabase(connection);
     QFile::remove(path);
+
+    // F3 rollback on its OWN database: dropping the history table here must not
+    // destroy the rows the persistence checks above rely on.
+    const QString rollback_path = AppPaths::temp_file(
+        QStringLiteral("monitor-event-rollback-%1.db").arg(unique_suffix()));
+    const QString rollback_connection =
+        QStringLiteral("monitor-event-rollback-%1").arg(unique_suffix());
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), rollback_connection);
+        db.setDatabaseName(rollback_path);
+        if (db.open() && MonitorEventStore::ensure_schema(db).is_ok()) {
+            MonitorEventStore store(db);
+            QSqlQuery drop(db);
+            check("history table dropped for the rollback test",
+                  drop.exec(QStringLiteral("DROP TABLE monitor_event_history")));
+            MonitorEvent orphan = make_event(QStringLiteral("confirmed"));
+            orphan.eventId = QStringLiteral("evt-rollback");
+            orphan.dedupKey = QStringLiteral("V75|M1|BOS|bullish|200|2026-01-10T01:00:00Z");
+            const auto failed = store.record(orphan);
+            check("history failure is an error", failed.is_err());
+            check("event insert rolled back", store.recent(10).value().isEmpty());
+            check("schema recreates the history table",
+                  MonitorEventStore::ensure_schema(db).is_ok());
+            const auto retried = store.record(orphan);
+            check("retry after rollback inserts",
+                  retried.is_ok() &&
+                      retried.value().outcome == EventRecordOutcome::Inserted);
+        }
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(rollback_connection);
+    QFile::remove(rollback_path);
 }
 
 void test_qualification_store() {

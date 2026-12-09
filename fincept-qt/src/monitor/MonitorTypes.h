@@ -21,6 +21,12 @@ enum class InstrumentState { Disabled, Connecting, Connected, Disconnected, Stal
 QString service_state_name(ServiceState state);
 QString instrument_state_name(InstrumentState state);
 
+/// SQLite binds a NULL QString as SQL NULL. A NOT NULL text column (often with
+/// DEFAULT '') must receive a real empty string instead.
+inline QString sql_text(const QString& value) {
+    return value.isNull() ? QString::fromLatin1("") : value;
+}
+
 /// One watched instrument, persisted in monitor_watch.
 struct MonitorInstrument {
     QString id;

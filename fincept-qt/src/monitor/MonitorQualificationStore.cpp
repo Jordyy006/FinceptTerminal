@@ -169,8 +169,10 @@ Result<void> MonitorQualificationStore::upsert(const QJsonObject& qualification,
 
     if (previous.isEmpty()) {
         for (const QVariant& value :
-             QVariantList{id, symbol, qualification.value(QStringLiteral("scenario")).toString(),
-                          qualification.value(QStringLiteral("direction")).toString(), state,
+             QVariantList{id, sql_text(symbol),
+                          sql_text(qualification.value(QStringLiteral("scenario")).toString()),
+                          sql_text(qualification.value(QStringLiteral("direction")).toString()),
+                          sql_text(state),
                           qualification.value(QStringLiteral("anchor")).toString(),
                           list_json(eventIds), list_json(timeframes),
                           qualification.value(QStringLiteral("context_hash")).toString(),
@@ -181,7 +183,7 @@ Result<void> MonitorQualificationStore::upsert(const QJsonObject& qualification,
             write.addBindValue(value);
     } else {
         for (const QVariant& value :
-             QVariantList{state, qualification.value(QStringLiteral("anchor")).toString(),
+             QVariantList{sql_text(state), qualification.value(QStringLiteral("anchor")).toString(),
                           list_json(eventIds), list_json(timeframes),
                           qualification.value(QStringLiteral("context_hash")).toString(),
                           qualification.value(QStringLiteral("validator_verdict")).toString(),
@@ -290,11 +292,11 @@ Result<ResearchJob> MonitorQualificationStore::reserve_job(
         "(id, qualification_id, trigger_key, profile, agents, state, created_at) "
         "VALUES (?,?,?,?,?,?,?)"));
     insert.addBindValue(job.id);
-    insert.addBindValue(job.qualificationId);
+    insert.addBindValue(sql_text(job.qualificationId));
     insert.addBindValue(job.triggerKey);
     insert.addBindValue(job.profile);
     insert.addBindValue(job_agents_column(job.agents));
-    insert.addBindValue(job.state);
+    insert.addBindValue(sql_text(job.state));
     insert.addBindValue(now_iso());
     if (!insert.exec()) {
         // A concurrent cycle reserved the same material situation first.

@@ -118,8 +118,8 @@ Result<MonitorInstrument> MonitorWatchStore::upsert(const MonitorInstrument& ins
         "updated_at=excluded.updated_at"));
     query.addBindValue(row.id);
     query.addBindValue(row.symbol);
-    query.addBindValue(row.category);
-    query.addBindValue(timeframes);
+    query.addBindValue(sql_text(row.category));
+    query.addBindValue(sql_text(timeframes));
     query.addBindValue(row.enabled ? 1 : 0);
     query.addBindValue(row.sortOrder);
     query.addBindValue(row.createdAt);
