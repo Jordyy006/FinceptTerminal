@@ -868,10 +868,11 @@ scheduling, DataHub, la persistance SQLite, les signaux Qt et l'UI
 `confirmation_status` (`confirmed|provisional|unconfirmed|invalidated`),
 `candle_closed`, `data_quality`, `priority`, `payload_version`.
 
-`event_time_utc` est dérivé de l'ancre de la bougie
-(`last_closed - (last_index - index) × durée TF`), jamais de l'heure de
-réception. Pour la barre en formation, l'heure est `last_closed + durée TF`.
-Une information inconnue reste nulle.
+`event_time_utc` ne contient qu'une date **réellement fournie par la source**
+(`last_event.time`, timestamp d'une displacement, `close_time` d'un breach) :
+aucune reconstruction depuis un index de bougie, qui saute les fermetures de
+marché (voir P4.2.1 F6). L'heure de réception n'est jamais substituée. Une
+information inconnue reste nulle ; `detected_at_utc` est toujours présent.
 
 ## D. Règles de confirmation
 
@@ -964,5 +965,81 @@ ordre explicite).
 - Les zones actives exposées par le MTF sont limitées aux trois plus récentes
   par timeframe (contrat existant) : un événement de zone plus ancien n'est
   pas redétecté.
-- Un sweep qui persiste peut produire un événement par bougie clôturée ; la
-  déduplication inter-bougies viendra avec la qualification P4.3.
+- Un sweep persistant n'est plus ré-émis à chaque bougie (P4.2.1 F7) ; l'état
+  d'edge est persisté.
+
+---
+
+## P4.2.1 - Event Engine Reliability Hardening
+
+### Findings, causes, corrections
+
+| # | Finding | Cause | Correction |
+|---|---|---|---|
+| F1 | Une rafale arrivée pendant un appel `monitor-events` n'était pas ré-armée | `schedule_event_flush()` refusait pendant `events_in_flight_`, le callback ne ré-armait pas | `decide_flush()` pur (launch/rearm) ; le callback ré-arme si `dirty_symbols_` n'est pas vide. Pas de double lancement. |
+| F2 | `PAUSED` continuait à normaliser et persister des événements | `flush_events()` ne consultait pas `state_` | `detection_allowed()` : RUNNING/DEGRADED seulement. Pause : timer stoppé, files vidées, hash MTF conservé pour la santé ; reprise = nouvel état, pas de replay. |
+| F3 | `record()` pouvait écrire l'événement sans son historique | Deux statements sans transaction | Transaction autour de (événement + historique), rollback sur échec, commit vérifié. Une collision UNIQUE concurrente est relue et renvoyée comme `Duplicate`, jamais comme erreur DB. |
+| F4 | `data_quality.complete` était vrai sans rapport TF | `not stale and not missing` sur un rapport vide | `available` (rapport présent + `last_closed` valide), `stale`, `missing_timeframes`, `complete = available and fresh and not missing`. |
+| F5 | Un MTF ancien pouvait dater un provisoire récent | Debounce seul, pas de preuve d'ordre | Numéro de séquence MTF par symbole ; un provisoire n'est consommé que par un MTF **plus récent** ; sinon attente bornée (90 s) puis expiration, statut inchangé. |
+| F6 | `event_time_utc` dérivait des indices, faux autour des fermetures | `last_closed − Δindex × TF` suppose un marché continu | Seules les dates réelles de la source sont utilisées ; sinon `event_time_utc = null` avec `detected_at_utc` conservé et la limitation documentée. |
+| F7 | Un sweep persistant créait un événement par bougie | Booléen source sans identifiant, clé horodatée | `sweep_transitions()` émet uniquement sur l'edge faux→vrai ; l'état par instrument/TF/direction est retourné au C++ et persisté (`monitor_flag_state`), donc pas de réémission après redémarrage tant que la source n'a pas repassé à faux. |
+| F8 | Un callback tardif d'un ancien run pouvait être appliqué | `shutting_down_` seul, remis à faux par `start()` | `RunToken` : chaque démarrage a un jeton ; un résultat d'un ancien jeton ne touche à rien. |
+| F9 | Deux `record()` concurrents pouvaient échouer sur UNIQUE | Aucune gestion de course | Déjà traité par F3 : rollback puis relecture → `Duplicate`. |
+| F10 | Empreintes conservées après retrait d'un instrument | Aucune purge | `remove_instrument()` purge hash de message, MTF, séquences, provisoires et flags (mémoire + table). |
+| F11 | Watchlist non bornée | Aucun plafond | `kMaxWatchedInstruments = 50` (erreur explicite au-delà). |
+| F12 | `duplicates_merged` ambigu | Comptait les fusions internes du batch | Renommé `duplicates_merged_in_batch`. |
+| F13 | DDL v068 non transactionnel | Boucle de `CREATE` | Chaque instruction est `IF NOT EXISTS` et la version n'est enregistrée qu'après succès : reprise sûre. Pas de changement. |
+| F14 | Payload brut non persisté | Seul l'événement normalisé était stocké | Documenté : le payload normalisé est persisté, le brut reste accessible via `source_reference` dans le topic d'origine. |
+
+### Fichiers modifiés
+
+```
+fincept-qt/scripts/custom/ai_agents/monitor_events.py
+fincept-qt/scripts/custom/tests/test_monitor_events.py
+fincept-qt/scripts/custom/tests/test_monitor_guard.py
+fincept-qt/src/monitor/MonitorTypes.h / .cpp
+fincept-qt/src/monitor/MonitorCoordinator.cpp
+fincept-qt/src/monitor/MonitorEventStore.cpp
+fincept-qt/src/storage/repositories/MonitorEventRepository.h / .cpp
+fincept-qt/src/monitor/MonitorSchema.h
+fincept-qt/src/monitor/MonitorSelftest.cpp
+AUDIT_PHASE4.md
+```
+
+`monitor_flag_state` est ajouté au schéma v068 **avant sa première release** (le
+commit P4.2 est local et n'a jamais été exécuté sur la base de l'utilisateur,
+restée en v067) : aucune migration publiée n'est modifiée.
+
+### Tests
+
+- `test_monitor_events.py` : 11 tests (qualité available/stale/missing,
+  transitions de sweep avec reset, dates réelles uniquement, etc.).
+- `test_monitor_guard.py` : 6 tests (dont le câblage F1/F2/F5/F8).
+- `--selftest-monitor` étendu : table de vérité `decide_flush`, états autorisés,
+  jeton de run, ancre provisoire, rollback F3, flags F7 et leur restauration.
+- Suite Python complète : **258 tests verts** (19 suites).
+- C++ : **non compilé, non exécuté** (consigne explicite). Les self-tests sont
+  prêts mais attendent P4.6/CI.
+
+### Commandes exécutées
+
+```
+python -m compileall -q scripts/custom
+python tests/<chaque suite>   (19 suites)
+git diff --check             (avant P4.2.1)
+```
+
+### Limites restantes
+
+- Le C++ de P4.2.1 n'est pas validé par compilation : F1/F2/F3/F5/F7/F8 côté
+  C++ reposent sur revue + self-tests non exécutés.
+- Aucun test MT5 réel, aucun appel LLM (par construction).
+- `finish_reason`/`request_id` dépendent du provider.
+- L'état de sweep est persisté par `scope_key` ; il n'est pas encore exposé dans
+  un écran (P4.4).
+
+### État du commit local
+
+P4.2.1 est commité localement sur `main`, **non poussé** (aucune CI déclenchée).
+La revue précédente de `fed043b` est donc suivie d'un commit local
+supplémentaire, à pousser uniquement après autorisation.

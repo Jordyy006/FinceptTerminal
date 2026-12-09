@@ -69,6 +69,40 @@ class SingleFlightGate {
 /// Enabled symbols of a watchlist, in ONE batch (never one call per symbol).
 QStringList refresh_batch(const QVector<MonitorInstrument>& instruments);
 
+/// Event detection is allowed in RUNNING and DEGRADED only: the data may be
+/// processed there under the freshness rules. PAUSED, STOPPED, STOPPING,
+/// STARTING and ERROR never launch a detection batch.
+bool detection_allowed(ServiceState state);
+
+/// Decision for the coalesced event batch.
+struct FlushDecision {
+    bool launch = false; ///< start the debounce timer now
+    bool rearm = false;  ///< a call is in flight and work is waiting: rearm when it ends
+};
+
+/// Pure decision used by MonitorCoordinator (and tested by the self-test):
+///   * shutdown / not allowed / nothing dirty -> nothing;
+///   * call in flight -> rearm once it finishes (never double-launch);
+///   * timer already armed -> nothing;
+///   * otherwise -> launch.
+FlushDecision decide_flush(bool shuttingDown, bool allowed, bool inFlight,
+                           bool timerActive, bool hasDirty);
+
+/// One id per service run: a Python answer from an older run is rejected.
+class RunToken {
+  public:
+    quint64 begin() { return ++generation_; }
+    bool current(quint64 token) const { return token == generation_; }
+    quint64 value() const { return generation_; }
+
+  private:
+    quint64 generation_ = 0;
+};
+
+/// A provisional item can only be dated with an MTF snapshot that arrived
+/// AFTER it (the MTF of the same refresh is published after the provisional).
+bool provisional_anchor_ready(qint64 provisionalSeq, qint64 latestMtfSeq);
+
 /// Deterministic instrument state from measured inputs. Pure.
 InstrumentHealth evaluate_instrument_health(const MonitorInstrument& instrument,
                                             bool catalogKnown, bool catalogHas,

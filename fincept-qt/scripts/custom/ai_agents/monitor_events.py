@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 TIMEFRAME_SECONDS = {
     "M1": 60, "M5": 300, "M15": 900, "H1": 3600, "H4": 14400, "D1": 86400, "W1": 604800,
@@ -67,48 +67,25 @@ def _now_iso() -> str:
     return _iso(datetime.now(timezone.utc))
 
 
-def event_time_from_index(tf_report: dict, index) -> str | None:
-    """Candle open time of `index`, derived from the report's own anchor.
-
-    `last_closed` is the open time of the last closed candle at `last_index`,
-    so an older index is exactly (last_index - index) candles earlier. The
-    index is never used as a date and the reception time is never substituted.
-    """
-    anchor = _parse_utc((tf_report or {}).get("last_closed"))
-    last_index = (tf_report or {}).get("last_index")
-    seconds = TIMEFRAME_SECONDS.get(str((tf_report or {}).get("timeframe") or "").upper())
-    if anchor is None or seconds is None or not isinstance(last_index, int):
-        return None
-    if not isinstance(index, int) or index < 0 or index > last_index:
-        return None
-    return _iso(anchor - timedelta(seconds=(last_index - index) * seconds))
-
-
-def provisional_time(tf_report: dict) -> str | None:
-    """Open time of the forming candle: one candle after the last closed one."""
-    anchor = _parse_utc((tf_report or {}).get("last_closed"))
-    seconds = TIMEFRAME_SECONDS.get(str((tf_report or {}).get("timeframe") or "").upper())
-    if anchor is None or seconds is None:
-        return None
-    return _iso(anchor + timedelta(seconds=seconds))
-
-
-def _anchor_time(tf_report: dict, index) -> str | None:
-    last_index = (tf_report or {}).get("last_index")
-    if isinstance(index, int) and isinstance(last_index, int) and index > last_index:
-        return provisional_time(tf_report)
-    return event_time_from_index(tf_report, index)
-
-
 def _quality(tf_report: dict, mtf: dict) -> dict:
-    stale = bool((tf_report or {}).get("stale"))
+    """Honest data quality: an absent report is never 'complete'.
+
+    available  the timeframe report exists and carries a usable last_closed
+    stale      the engine flagged the timeframe as stale
+    missing    timeframes the MTF snapshot declares absent
+    complete   available AND fresh AND nothing declared missing
+    """
+    report = tf_report or {}
+    stale = bool(report.get("stale"))
     missing = list((mtf or {}).get("missing") or [])
+    available = bool(report) and _parse_utc(report.get("last_closed")) is not None
     return {
+        "available": available,
         "stale": stale,
-        "age_seconds": (tf_report or {}).get("age_seconds"),
-        "dropped_unclosed": (tf_report or {}).get("dropped_unclosed"),
+        "age_seconds": report.get("age_seconds"),
+        "dropped_unclosed": report.get("dropped_unclosed"),
         "missing_timeframes": missing,
-        "complete": not stale and not missing,
+        "complete": available and not stale and not missing,
     }
 
 
@@ -230,7 +207,9 @@ def extract_mtf_events(symbol: str, category: str, mtf: dict,
                 instrument=symbol, category=category, timeframe=tf,
                 event_type=last["kind"], direction=last.get("direction", ""),
                 level=last.get("level"),
-                event_time=event_time_from_index(report, last.get("index")),
+                # The engine's own confirming-candle timestamp - never a
+                # reconstruction from bar indices (they skip market closures).
+                event_time=last.get("time"),
                 detected_at=detected_at, as_of=as_of, source_topic=topic,
                 source_component="mtf.py:last_event",
                 source_reference=f"{topic}#/timeframes/{tf}/last_event",
@@ -247,7 +226,8 @@ def extract_mtf_events(symbol: str, category: str, mtf: dict,
                     instrument=symbol, category=category, timeframe=tf,
                     event_type=event_type, direction=zone.get("direction", ""),
                     zone={"low": zone.get("low"), "high": zone.get("high")},
-                    event_time=event_time_from_index(report, zone.get("created_index")),
+                    # No real timestamp for a zone in the published payload.
+                    event_time=None,
                     detected_at=detected_at, as_of=as_of, source_topic=topic,
                     source_component=f"mtf.py:zones.{field}",
                     source_reference=f"{topic}#/timeframes/{tf}/zones/{field}/{position}",
@@ -267,21 +247,6 @@ def extract_mtf_events(symbol: str, category: str, mtf: dict,
                 confirmation_status=confirmed, candle_closed=True,
                 data_quality=quality))
 
-        liquidity = report.get("liquidity") or {}
-        for side, swept, direction in (("swept_high", liquidity.get("swept_high"), "bearish"),
-                                       ("swept_low", liquidity.get("swept_low"), "bullish")):
-            if not swept:
-                continue
-            events.append(_event(
-                instrument=symbol, category=category, timeframe=tf,
-                event_type="LIQUIDITY_SWEEP", direction=direction,
-                event_time=event_time_from_index(report, report.get("last_index")),
-                detected_at=detected_at, as_of=as_of, source_topic=topic,
-                source_component=f"mtf.py:liquidity.{side}",
-                source_reference=f"{topic}#/timeframes/{tf}/liquidity/{side}",
-                confirmation_status=confirmed, candle_closed=True,
-                data_quality=quality))
-
         interactions = report.get("zone_interaction") or {}
         for zone_kind in ("order_block", "fvg"):
             state = interactions.get(zone_kind) or {}
@@ -296,7 +261,8 @@ def extract_mtf_events(symbol: str, category: str, mtf: dict,
                     event_type=event_type,
                     direction=(state.get("zone") or {}).get("direction", ""),
                     zone=state.get("zone"),
-                    event_time=event_time_from_index(report, state.get("last_touch_index")),
+                    # last_touch_index is not a date: leave the time unknown.
+                    event_time=None,
                     detected_at=detected_at, as_of=as_of, source_topic=topic,
                     source_component=f"mtf.py:zone_interaction.{zone_kind}.{flag}",
                     source_reference=f"{topic}#/timeframes/{tf}/zone_interaction/{zone_kind}/{flag}",
@@ -368,6 +334,47 @@ def extract_mtf_events(symbol: str, category: str, mtf: dict,
     return events
 
 
+def sweep_transitions(symbol: str, category: str, mtf: dict,
+                      sweep_state: dict | None = None,
+                      detected_at: str | None = None) -> tuple[list[dict], dict]:
+    """LIQUIDITY_SWEEP events on a false -> true edge, plus the next state.
+
+    The MTF payload exposes only booleans for a sweep (no id, level or time),
+    so a persistent sweep must NOT create one event per bar. The returned
+    state is persisted by the host (MonitorCoordinator) across restarts, and a
+    sweep can only fire again after the source clears it.
+    """
+    detected_at = detected_at or _now_iso()
+    previous_state = sweep_state or {}
+    next_state: dict[str, dict] = {}
+    events: list[dict] = []
+    as_of = (mtf or {}).get("as_of")
+    for tf_key, report in ((mtf or {}).get("timeframes") or {}).items():
+        if not isinstance(report, dict):
+            continue
+        tf = report.get("timeframe") or tf_key
+        liquidity = report.get("liquidity") or {}
+        previous = previous_state.get(tf) or {}
+        current = {"swept_high": bool(liquidity.get("swept_high")),
+                   "swept_low": bool(liquidity.get("swept_low"))}
+        next_state[tf] = current
+        quality = _quality(report, mtf)
+        confirmed = _confirmation(report)
+        topic = f"datahub:smc:mtf:{symbol}"
+        for side, direction in (("swept_high", "bearish"), ("swept_low", "bullish")):
+            if not current[side] or previous.get(side):
+                continue
+            events.append(_event(
+                instrument=symbol, category=category, timeframe=tf,
+                event_type="LIQUIDITY_SWEEP", direction=direction,
+                event_time=None, detected_at=detected_at, as_of=as_of,
+                source_topic=topic, source_component=f"mtf.py:liquidity.{side}",
+                source_reference=f"{topic}#/timeframes/{tf}/liquidity/{side}",
+                confirmation_status=confirmed, candle_closed=True,
+                data_quality=quality, payload={"edge": "false->true"}))
+    return events, next_state
+
+
 def extract_provisional_events(symbol: str, category: str, timeframe: str,
                                items: list, tf_report: dict,
                                detected_at: str | None = None) -> list[dict]:
@@ -382,24 +389,22 @@ def extract_provisional_events(symbol: str, category: str, timeframe: str,
         zone = None
         if kind in ("BOS", "CHOCH"):
             event_type, direction, level = kind, item.get("direction"), item.get("price")
-            index = item.get("index")
         elif kind in ("order_block", "fvg"):
             event_type = "ORDER_BLOCK_FORMED" if kind == "order_block" else "FVG_FORMED"
             direction, level = item.get("direction"), None
             zone = {"low": item.get("low"), "high": item.get("high")}
-            index = item.get("start_index")
         elif kind == "displacement":
             event_type, direction, level = "DISPLACEMENT", item.get("direction"), item.get("price")
-            index = item.get("index")
         elif kind in ("equal_high", "equal_low"):
             event_type, direction, level = "LIQUIDITY_SWEEP", item.get("direction"), item.get("price")
-            index = item.get("index")
         else:
             continue
         events.append(_event(
             instrument=symbol, category=category, timeframe=timeframe,
             event_type=event_type, direction=direction or "", level=level, zone=zone,
-            event_time=_anchor_time(tf_report, index),
+            # The forming bar has no source timestamp in the overlay payload:
+            # an index-based date would be a guess across market closures.
+            event_time=None,
             detected_at=detected_at, as_of=None, source_topic=topic,
             source_component="overlay.py:provisional_overlay",
             source_reference=f"{topic}#/{position}",
@@ -418,7 +423,9 @@ def process_batch(batch: dict, detected_at: str | None = None) -> dict:
     detected_at = detected_at or batch.get("detected_at") or _now_iso()
     events: list[dict] = []
     errors: list[dict] = []
-    stats = {"instruments": 0, "mtf_events": 0, "provisional_events": 0}
+    sweep_state_out: dict[str, dict] = {}
+    stats = {"instruments": 0, "mtf_events": 0, "provisional_events": 0,
+             "sweep_events": 0}
     for row in instruments:
         if not isinstance(row, dict):
             continue
@@ -433,6 +440,13 @@ def process_batch(batch: dict, detected_at: str | None = None) -> dict:
                 found = extract_mtf_events(symbol, category, mtf, detected_at)
                 stats["mtf_events"] += len(found)
                 events.extend(found)
+                sweeps, next_state = sweep_transitions(
+                    symbol, category, mtf,
+                    row.get("sweep_state") if isinstance(row.get("sweep_state"), dict) else {},
+                    detected_at)
+                stats["sweep_events"] += len(sweeps)
+                events.extend(sweeps)
+                sweep_state_out[symbol] = next_state
             for timeframe, items in (row.get("provisional") or {}).items():
                 report = ((mtf.get("timeframes") or {}).get(timeframe) or {})
                 if not report:
@@ -447,10 +461,11 @@ def process_batch(batch: dict, detected_at: str | None = None) -> dict:
             errors.append({"symbol": symbol, "error": f"{type(exc).__name__}: {exc}"})
     normalized = normalize(events)
     stats["events"] = len(normalized)
-    stats["duplicates_merged"] = len(events) - len(normalized)
+    # Merges inside THIS batch only - SQLite duplicates are reported by the host.
+    stats["duplicates_merged_in_batch"] = len(events) - len(normalized)
     return {"engine_version": "fincept-monitor-events/1", "detected_at": detected_at,
             "as_of": batch.get("as_of"), "events": normalized, "stats": stats,
-            "errors": errors}
+            "sweep_state": sweep_state_out, "errors": errors}
 
 
 def dumps(result: dict) -> str:

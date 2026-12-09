@@ -76,6 +76,25 @@ QStringList refresh_batch(const QVector<MonitorInstrument>& instruments) {
     return batch;
 }
 
+bool detection_allowed(ServiceState state) {
+    return state == ServiceState::Running || state == ServiceState::Degraded;
+}
+
+FlushDecision decide_flush(bool shuttingDown, bool allowed, bool inFlight,
+                           bool timerActive, bool hasDirty) {
+    if (shuttingDown || !allowed || !hasDirty)
+        return {};
+    if (inFlight)
+        return {false, true};
+    if (timerActive)
+        return {};
+    return {true, false};
+}
+
+bool provisional_anchor_ready(qint64 provisionalSeq, qint64 latestMtfSeq) {
+    return latestMtfSeq > provisionalSeq;
+}
+
 InstrumentHealth evaluate_instrument_health(const MonitorInstrument& instrument,
                                             bool catalogKnown, bool catalogHas,
                                             qint64 lastDataMs, qint64 nowMs,

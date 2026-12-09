@@ -25,4 +25,16 @@ Result<int> MonitorEventRepository::history_count(const QString& eventId) const 
     return monitor::MonitorEventStore(db().connection()).history_count(eventId);
 }
 
+Result<QHash<QString, bool>> MonitorEventRepository::flags() const {
+    return monitor::MonitorEventStore(db().connection()).flags();
+}
+
+Result<void> MonitorEventRepository::set_flag(const QString& key, bool active) const {
+    return monitor::MonitorEventStore(db().connection()).set_flag(key, active);
+}
+
+Result<void> MonitorEventRepository::clear_flags(const QString& prefix) const {
+    return monitor::MonitorEventStore(db().connection()).clear_flags(prefix);
+}
+
 } // namespace fincept

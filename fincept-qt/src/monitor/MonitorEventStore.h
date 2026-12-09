@@ -5,6 +5,7 @@
 #include "core/result/Result.h"
 #include "monitor/MonitorEvent.h"
 
+#include <QHash>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QVector>
@@ -29,6 +30,12 @@ class MonitorEventStore {
     Result<QVector<MonitorEvent>> recent(int limit = 100, const QString& symbol = {}) const;
     Result<MonitorEvent> get(const QString& id) const;
     Result<int> history_count(const QString& eventId) const;
+
+    /// Persistent boolean state (e.g. an active liquidity sweep per
+    /// instrument|TF|side), so a restart cannot replay it as a new event.
+    Result<QHash<QString, bool>> flags() const;
+    Result<void> set_flag(const QString& key, bool active);
+    Result<void> clear_flags(const QString& prefix);
 
   private:
     QSqlDatabase db_;

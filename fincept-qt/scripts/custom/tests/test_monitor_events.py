@@ -28,14 +28,17 @@ def _first(payload, event_type):
     return next(e for e in events if e["event_type"] == event_type), events
 
 
-def test_event_time_is_derived_from_the_candle_anchor():
-    report = {"timeframe": "M5", "last_index": 10, "last_closed": "2026-01-10T00:00:00Z"}
-    assert me.event_time_from_index(report, 8) == "2026-01-09T23:50:00Z"
-    assert me.event_time_from_index(report, 10) == "2026-01-10T00:00:00Z"
-    assert me.event_time_from_index(report, 11) is None
-    assert me.event_time_from_index(report, -1) is None
-    assert me.event_time_from_index({"timeframe": "M5"}, 1) is None
-    assert me.provisional_time(report) == "2026-01-10T00:05:00Z"
+def test_event_time_comes_only_from_real_source_timestamps():
+    """No date is reconstructed from bar indices (they skip market closures)."""
+    mtf = _mtf()
+    events = me.normalize(me.extract_mtf_events("V75", "synthetic", mtf, detected_at=END))
+    bos = next(e for e in events if e["event_type"] == "BOS")
+    assert bos["event_time_utc"] == _tf(mtf, "H4")["last_event"]["time"]
+    zone = next(e for e in events if e["event_type"] == "ORDER_BLOCK_FORMED")
+    assert zone["event_time_utc"] is None
+    interaction = next(e for e in events if e["event_type"] == "ZONE_INTERACTION")
+    assert interaction["event_time_utc"] is None
+    assert all(e["detected_at_utc"] == END for e in events)
 
 
 def test_real_mtf_payload_yields_normalized_events():
@@ -52,15 +55,19 @@ def test_real_mtf_payload_yields_normalized_events():
         assert event["confirmation_status"] in ("confirmed", "provisional", "unconfirmed")
         assert event["event_type"] in me.EVENT_TYPES
         assert event["source_topic"].startswith("datahub:smc:")
-        if event["event_type"] in ("BOS", "CHOCH", "ORDER_BLOCK_FORMED", "ZONE_INTERACTION"):
+        if event["event_type"] in ("BOS", "CHOCH"):
             assert event["candle_closed"] is True, event
             assert event["event_time_utc"], event
+        if event["event_type"] in ("ORDER_BLOCK_FORMED", "ZONE_INTERACTION"):
+            # Closed-candle evidence, but no real timestamp in the source.
+            assert event["candle_closed"] is True, event
+            assert event["event_time_utc"] is None, event
     types = {e["event_type"] for e in events}
     assert "BOS" in types and "LEVEL_BREACH" in types
     bos = next(e for e in events if e["event_type"] == "BOS" and e["timeframe"] == "H4")
     h4 = _tf(mtf, "H4")
     assert bos["level"] == h4["last_event"]["level"]
-    assert bos["event_time_utc"] == me.event_time_from_index(h4, h4["last_event"]["index"])
+    assert bos["event_time_utc"] == h4["last_event"]["time"]
 
 
 def test_control_events_stay_distinct():
@@ -111,21 +118,19 @@ def test_zone_and_dynamics_variants_from_the_real_contract():
         "available": True, "interaction": True, "rejection": True,
         "last_touch_index": 46, "distance": 0.0,
         "zone": {"kind": "order_block", "direction": "bearish", "low": 103.0, "high": 104.0}}
-    m15["liquidity"] = dict(m15["liquidity"])
-    m15["liquidity"]["swept_high"] = True
     timeframes["M15"] = m15
     payload["timeframes"] = timeframes
 
     events = me.normalize(me.extract_mtf_events("V75", "synthetic", payload, detected_at=END))
     types = {e["event_type"] for e in events}
-    assert {"FVG_FORMED", "DISPLACEMENT", "ZONE_REJECTION", "LIQUIDITY_SWEEP"} <= types
+    assert {"FVG_FORMED", "DISPLACEMENT", "ZONE_REJECTION"} <= types
     fvg = next(e for e in events if e["event_type"] == "FVG_FORMED")
     assert fvg["zone"] == {"low": 100.0, "high": 101.0}
-    assert fvg["event_time_utc"] == me.event_time_from_index(m15, 40)
-    sweep = next(e for e in events if e["event_type"] == "LIQUIDITY_SWEEP")
-    assert sweep["direction"] == "bearish" and sweep["candle_closed"] is True
+    assert fvg["event_time_utc"] is None  # created_index is not a date
+    displacement = next(e for e in events if e["event_type"] == "DISPLACEMENT")
+    assert displacement["event_time_utc"] == "2026-01-09T23:30:00Z"  # real row timestamp
     rejection = next(e for e in events if e["event_type"] == "ZONE_REJECTION")
-    assert rejection["event_time_utc"] == me.event_time_from_index(m15, 46)
+    assert rejection["event_time_utc"] is None  # last_touch_index is not a date
 
 
 def test_stale_payload_cannot_confirm():
@@ -158,8 +163,9 @@ def test_provisional_items_are_never_confirmed():
     event = events[0]
     assert event["confirmation_status"] == "provisional"
     assert event["candle_closed"] is False
-    assert event["event_time_utc"] == me.provisional_time(report)
+    assert event["event_time_utc"] is None  # no source timestamp for a forming bar
     assert event["data_quality"]["stale"] is False
+    assert event["data_quality"]["available"] is True
 
 
 def test_confirmation_promotes_instead_of_duplicating():
@@ -186,6 +192,68 @@ def test_priority_is_deterministic_and_never_upgrades_confirmation():
     stale = dict(fvg, data_quality={"stale": True})
     assert me.priority(stale) < me.priority(fvg)
     assert 0 <= me.priority(stale) <= 100
+
+
+def test_quality_distinguishes_absent_stale_and_missing():
+    mtf = _mtf()
+    payload = dict(mtf)
+    payload["structure_events"] = {
+        "level_breach": {"protected_level": 1.0, "direction": "bullish",
+                         "events": [
+                             {"timeframe": "M99", "close_price": 2.0,
+                              "close_time": "2026-01-01T00:00:00Z",
+                              "kind": "LEVEL_BREACH", "confirmed_structure": False},
+                             {"timeframe": "H1", "close_price": 3.0,
+                              "close_time": "2026-01-01T00:01:00Z",
+                              "kind": "LEVEL_BREACH", "confirmed_structure": False}]},
+        "structure_contradiction": [], "htf_invalidation": None}
+    timeframes = dict(payload["timeframes"])
+    h1 = dict(timeframes["H1"])
+    h1["stale"] = True
+    timeframes["H1"] = h1
+    payload["timeframes"] = timeframes
+    payload["missing"] = ["M1"]
+    events = me.normalize(me.extract_mtf_events("V75", "synthetic", payload, detected_at=END))
+    by_tf = {e["timeframe"]: e for e in events if e["event_type"] == "LEVEL_BREACH"}
+    absent = by_tf["M99"]["data_quality"]
+    assert absent["available"] is False and absent["complete"] is False, absent
+    stale = by_tf["H1"]["data_quality"]
+    assert stale["available"] is True
+    assert stale["stale"] is True
+    assert stale["complete"] is False
+    assert stale["missing_timeframes"] == ["M1"]
+
+
+def test_sweep_transitions_fire_once_and_reset():
+    mtf = _mtf()
+    timeframes = dict(mtf["timeframes"])
+    m15 = dict(timeframes["M15"])
+    m15["liquidity"] = dict(m15["liquidity"])
+    m15["liquidity"]["swept_high"] = True
+    timeframes["M15"] = m15
+    payload = dict(mtf)
+    payload["timeframes"] = timeframes
+
+    first, state = me.sweep_transitions("V75", "synthetic", payload, {}, detected_at=END)
+    assert [e for e in first if e["timeframe"] == "M15"], first
+    assert state["M15"]["swept_high"] is True
+
+    again, state2 = me.sweep_transitions("V75", "synthetic", payload, state, detected_at=END)
+    assert [e for e in again if e["timeframe"] == "M15"] == []
+    assert state2["M15"]["swept_high"] is True
+
+    cleared = dict(payload)
+    cleared_tfs = dict(timeframes)
+    cleared_m15 = dict(m15)
+    cleared_m15["liquidity"] = dict(m15["liquidity"])
+    cleared_m15["liquidity"]["swept_high"] = False
+    cleared_tfs["M15"] = cleared_m15
+    cleared["timeframes"] = cleared_tfs
+    _, state3 = me.sweep_transitions("V75", "synthetic", cleared, state2, detected_at=END)
+    assert state3["M15"]["swept_high"] is False
+
+    third, _ = me.sweep_transitions("V75", "synthetic", payload, state3, detected_at=END)
+    assert [e for e in third if e["timeframe"] == "M15"], third
 
 
 def test_batch_isolates_one_instrument_error():

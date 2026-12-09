@@ -61,6 +61,13 @@ inline constexpr const char* kMonitorEventSchema[] = {
     " detail TEXT"
     ")",
     "CREATE INDEX IF NOT EXISTS idx_monitor_event_history ON monitor_event_history(event_id, id)",
+    // Persistent edge state (sweep true/false per instrument|TF|side) so a
+    // restart cannot re-emit a sweep that is still active.
+    "CREATE TABLE IF NOT EXISTS monitor_flag_state ("
+    " scope_key TEXT PRIMARY KEY,"
+    " active INTEGER NOT NULL DEFAULT 0,"
+    " updated_at TEXT NOT NULL DEFAULT ''"
+    ")",
 };
 
 inline constexpr int kMonitorEventSchemaCount =

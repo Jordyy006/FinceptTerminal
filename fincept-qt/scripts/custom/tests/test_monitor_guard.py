@@ -38,6 +38,18 @@ def test_each_datahub_subscription_is_declared_once():
     assert text.count('subscribe_errors(this, QStringLiteral("mt5:symbols")') == 1
 
 
+def test_reliability_wiring_is_present():
+    text = (MONITOR / "MonitorCoordinator.cpp").read_text(encoding="utf-8")
+    # F2: the state gates detection in every entry point + the flush guard.
+    assert text.count("detection_allowed(state_)") >= 4
+    # F8: a stale run's answer is rejected.
+    assert "run_token_.current(token)" in text
+    # F5: provisional items wait for a NEWER MTF snapshot.
+    assert "provisional_anchor_ready(" in text
+    # F1: the batch callback re-arms pending work.
+    assert text.count("schedule_event_flush()") >= 3
+
+
 def test_events_are_normalized_in_one_batched_call():
     text = (MONITOR / "MonitorCoordinator.cpp").read_text(encoding="utf-8")
     # One CLI call for the whole dirty set - never inside the per-symbol loop.

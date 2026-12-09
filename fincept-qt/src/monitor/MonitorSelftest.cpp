@@ -193,6 +193,36 @@ void test_watch_store() {
     QFile::remove(path);
 }
 
+void test_reliability_helpers() {
+    check("detection allowed when running", detection_allowed(ServiceState::Running));
+    check("detection allowed when degraded", detection_allowed(ServiceState::Degraded));
+    check("detection blocked when paused", !detection_allowed(ServiceState::Paused));
+    check("detection blocked when stopped", !detection_allowed(ServiceState::Stopped));
+    check("detection blocked when stopping", !detection_allowed(ServiceState::Stopping));
+    check("detection blocked on error", !detection_allowed(ServiceState::Error));
+
+    const FlushDecision launch = decide_flush(false, true, false, false, true);
+    check("flush launches once", launch.launch && !launch.rearm);
+    const FlushDecision in_flight = decide_flush(false, true, true, false, true);
+    check("flush rearms after an in-flight call", !in_flight.launch && in_flight.rearm);
+    const FlushDecision armed = decide_flush(false, true, false, true, true);
+    check("flush never double-arms", !armed.launch && !armed.rearm);
+    const FlushDecision paused = decide_flush(false, false, false, false, true);
+    check("flush blocked when paused", !paused.launch && !paused.rearm);
+    const FlushDecision idle = decide_flush(false, true, false, false, false);
+    check("flush blocked with nothing dirty", !idle.launch && !idle.rearm);
+
+    RunToken token;
+    const quint64 first = token.begin();
+    check("run token is current", token.current(first));
+    const quint64 second = token.begin();
+    check("old run token is rejected", !token.current(first) && token.current(second));
+
+    check("provisional needs a newer MTF",
+          !provisional_anchor_ready(3, 3) && !provisional_anchor_ready(3, 2) &&
+              provisional_anchor_ready(3, 4));
+}
+
 MonitorEvent make_event(const QString& status) {
     MonitorEvent event;
     event.eventId = QStringLiteral("evt-1");
@@ -260,6 +290,32 @@ void test_event_store() {
                   invalid.is_ok() &&
                       invalid.value().outcome == EventRecordOutcome::StatusUpdated);
             check("one event row", store.recent(10).value().size() == 1);
+
+            check("flag absent by default", store.flags().value().isEmpty());
+            check("flag persists", store.set_flag(QStringLiteral("V75|M15|swept_high"), true).is_ok());
+            check("flag read back",
+                  store.flags().value().value(QStringLiteral("V75|M15|swept_high")));
+
+            // F3: a history failure rolls the event insert back.
+            QSqlQuery drop(db);
+            check("history table dropped for the rollback test",
+                  drop.exec(QStringLiteral("DROP TABLE monitor_event_history")));
+            MonitorEvent orphan = make_event(QStringLiteral("confirmed"));
+            orphan.eventId = QStringLiteral("evt-rollback");
+            orphan.dedupKey = QStringLiteral("V75|M1|BOS|bullish|200|2026-01-10T01:00:00Z");
+            const auto failed = store.record(orphan);
+            check("history failure is an error", failed.is_err());
+            const auto after_failure = store.recent(10).value();
+            check("event insert rolled back",
+                  std::none_of(after_failure.begin(), after_failure.end(),
+                               [](const MonitorEvent& row) {
+                                   return row.eventId == QStringLiteral("evt-rollback");
+                               }));
+            check("schema recreates the history table", MonitorEventStore::ensure_schema(db).is_ok());
+            const auto retried = store.record(orphan);
+            check("retry after rollback inserts",
+                  retried.is_ok() &&
+                      retried.value().outcome == EventRecordOutcome::Inserted);
         }
         db.close();
     }
@@ -269,8 +325,13 @@ void test_event_store() {
         db.setDatabaseName(path);
         if (db.open()) {
             MonitorEventStore store(db);
-            check("events restored after reopen", store.recent(10).value().size() == 1);
+            check("events restored after reopen", store.recent(10).value().size() == 2);
             check("history restored", store.history_count(event_id).value() == 3);
+            check("flag restored after reopen",
+                  store.flags().value().value(QStringLiteral("V75|M15|swept_high")));
+            check("flags cleared by prefix",
+                  store.clear_flags(QStringLiteral("V75|")).is_ok() &&
+                      store.flags().value().isEmpty());
         }
         db.close();
     }
@@ -284,6 +345,7 @@ int run_monitor_selftest() {
     failures = 0;
     std::printf("== monitor self-test (P4.1/P4.2) ==\n");
     test_pure_helpers();
+    test_reliability_helpers();
     test_watch_store();
     test_event_store();
     std::printf("%d monitor check(s) failed\n", failures);

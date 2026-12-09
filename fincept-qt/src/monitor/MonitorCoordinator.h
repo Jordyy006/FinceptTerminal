@@ -119,10 +119,20 @@ class MonitorCoordinator : public QObject {
 
     // P4.2 event extraction: one batched Python call per burst, never per
     // instrument/timeframe/event.
-    QHash<QString, QVariantMap> latest_mtf_;          // symbol -> smc:mtf payload
-    QHash<QString, QVariantList> pending_provisional_; // "symbol|TF" -> overlay items
+    struct PendingProvisional {
+        QVariantList items;
+        qint64 arrivedMs = 0;
+        qint64 mtfSeqAtArrival = 0; // only a NEWER MTF may date these items
+    };
+    QHash<QString, QVariantMap> latest_mtf_;            // symbol -> smc:mtf payload
+    QHash<QString, PendingProvisional> pending_provisional_; // "symbol|TF"
     QHash<QString, QByteArray> last_message_hash_;      // topic -> payload hash
+    QHash<QString, qint64> last_mtf_seq_;               // symbol -> MTF sequence
+    QHash<QString, bool> flag_state_;                   // "symbol|TF|side" edge state
     QSet<QString> dirty_symbols_;
+    qint64 mtf_sequence_ = 0;
+    RunToken run_token_;
+    quint64 active_token_ = 0;
     bool events_in_flight_ = false;
     bool shutting_down_ = false;
 };

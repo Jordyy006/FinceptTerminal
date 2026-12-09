@@ -110,6 +110,9 @@ Result<MonitorEventStore::RecordResult> MonitorEventStore::record(const MonitorE
     auto existing = get_by_dedup(event.dedupKey);
 
     if (existing.is_err()) {
+        if (!db_.transaction())
+            return Result<RecordResult>::err(
+                QStringLiteral("cannot begin transaction: %1").arg(db_.lastError().text()).toStdString());
         QSqlQuery query(db_);
         query.prepare(QStringLiteral(
             "INSERT INTO monitor_event (id, dedup_key, symbol, category, timeframe, event_type, "
@@ -141,8 +144,16 @@ Result<MonitorEventStore::RecordResult> MonitorEventStore::record(const MonitorE
         query.addBindValue(json_text(event.payload));
         query.addBindValue(now);
         query.addBindValue(now);
-        if (!query.exec())
-            return Result<RecordResult>::err(query_error("insert monitor_event", query));
+        if (!query.exec()) {
+            const std::string error = query_error("insert monitor_event", query);
+            db_.rollback();
+            // A concurrent delivery may have inserted the same key first:
+            // that is a Duplicate, not a database error.
+            auto raced = get_by_dedup(event.dedupKey);
+            if (raced.is_ok())
+                return Result<RecordResult>::ok({EventRecordOutcome::Duplicate, raced.value()});
+            return Result<RecordResult>::err(error);
+        }
 
         QSqlQuery history(db_);
         history.prepare(QStringLiteral(
@@ -152,8 +163,17 @@ Result<MonitorEventStore::RecordResult> MonitorEventStore::record(const MonitorE
         history.addBindValue(event.confirmationStatus);
         history.addBindValue(now);
         history.addBindValue(QStringLiteral("detected"));
-        if (!history.exec())
-            return Result<RecordResult>::err(query_error("insert monitor_event_history", history));
+        if (!history.exec()) {
+            const std::string error = query_error("insert monitor_event_history", history);
+            db_.rollback();
+            return Result<RecordResult>::err(error);
+        }
+        if (!db_.commit()) {
+            const std::string error =
+                QStringLiteral("commit monitor_event: %1").arg(db_.lastError().text()).toStdString();
+            db_.rollback();
+            return Result<RecordResult>::err(error);
+        }
         return Result<RecordResult>::ok({EventRecordOutcome::Inserted, event});
     }
 
@@ -163,14 +183,20 @@ Result<MonitorEventStore::RecordResult> MonitorEventStore::record(const MonitorE
 
     // Status only: provenance, timestamps and payload of the first detection
     // stay untouched.
+    if (!db_.transaction())
+        return Result<RecordResult>::err(
+            QStringLiteral("cannot begin transaction: %1").arg(db_.lastError().text()).toStdString());
     QSqlQuery query(db_);
     query.prepare(QStringLiteral(
         "UPDATE monitor_event SET confirmation_status = ?, updated_at = ? WHERE dedup_key = ?"));
     query.addBindValue(event.confirmationStatus);
     query.addBindValue(now);
     query.addBindValue(event.dedupKey);
-    if (!query.exec())
-        return Result<RecordResult>::err(query_error("update monitor_event status", query));
+    if (!query.exec()) {
+        const std::string error = query_error("update monitor_event status", query);
+        db_.rollback();
+        return Result<RecordResult>::err(error);
+    }
 
     QSqlQuery history(db_);
     history.prepare(QStringLiteral(
@@ -181,8 +207,17 @@ Result<MonitorEventStore::RecordResult> MonitorEventStore::record(const MonitorE
     history.addBindValue(event.confirmationStatus);
     history.addBindValue(now);
     history.addBindValue(QStringLiteral("status upgrade"));
-    if (!history.exec())
-        return Result<RecordResult>::err(query_error("insert monitor_event_history", history));
+    if (!history.exec()) {
+        const std::string error = query_error("insert monitor_event_history", history);
+        db_.rollback();
+        return Result<RecordResult>::err(error);
+    }
+    if (!db_.commit()) {
+        const std::string error =
+            QStringLiteral("commit monitor_event status: %1").arg(db_.lastError().text()).toStdString();
+        db_.rollback();
+        return Result<RecordResult>::err(error);
+    }
 
     auto updated = get_by_dedup(event.dedupKey);
     if (updated.is_err())
@@ -217,6 +252,39 @@ Result<int> MonitorEventStore::history_count(const QString& eventId) const {
     if (!query.exec() || !query.next())
         return Result<int>::err(query_error("count monitor_event_history", query));
     return Result<int>::ok(query.value(0).toInt());
+}
+
+Result<QHash<QString, bool>> MonitorEventStore::flags() const {
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral("SELECT scope_key, active FROM monitor_flag_state")))
+        return Result<QHash<QString, bool>>::err(query_error("list monitor_flag_state", query));
+    QHash<QString, bool> rows;
+    while (query.next())
+        rows.insert(query.value(0).toString(), query.value(1).toInt() != 0);
+    return Result<QHash<QString, bool>>::ok(std::move(rows));
+}
+
+Result<void> MonitorEventStore::set_flag(const QString& key, bool active) {
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "INSERT INTO monitor_flag_state (scope_key, active, updated_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(scope_key) DO UPDATE SET active=excluded.active, "
+        "updated_at=excluded.updated_at"));
+    query.addBindValue(key);
+    query.addBindValue(active ? 1 : 0);
+    query.addBindValue(now_iso());
+    if (!query.exec())
+        return Result<void>::err(query_error("set monitor flag", query));
+    return Result<void>::ok();
+}
+
+Result<void> MonitorEventStore::clear_flags(const QString& prefix) {
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral("DELETE FROM monitor_flag_state WHERE scope_key LIKE ?"));
+    query.addBindValue(prefix + QLatin1Char('%'));
+    if (!query.exec())
+        return Result<void>::err(query_error("clear monitor flags", query));
+    return Result<void>::ok();
 }
 
 } // namespace fincept::monitor

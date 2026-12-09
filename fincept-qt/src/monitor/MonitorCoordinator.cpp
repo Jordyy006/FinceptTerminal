@@ -24,6 +24,8 @@ constexpr int kHealthIntervalMs = 5 * 1000;
 constexpr int kCatalogIntervalMs = 5 * 60 * 1000;
 constexpr int kRefreshWatchdogMs = 120 * 1000;
 constexpr int kEventFlushMs = 1500;
+constexpr int kProvisionalTtlMs = 90 * 1000;
+constexpr int kMaxWatchedInstruments = 50;
 constexpr const char* kAnalystScript = "custom/analyst.py";
 } // namespace
 
@@ -73,6 +75,16 @@ void MonitorCoordinator::start(RefreshHandler refresh) {
         return;
     started_ = true;
     shutting_down_ = false;
+    active_token_ = run_token_.begin();
+    // Fresh reference state: never replay what was accumulated before.
+    latest_mtf_.clear();
+    pending_provisional_.clear();
+    dirty_symbols_.clear();
+    last_mtf_seq_.clear();
+    last_message_hash_.clear();
+    mtf_sequence_ = 0;
+    const auto flags = MonitorEventRepository::instance().flags();
+    flag_state_ = flags.is_ok() ? flags.value() : QHash<QString, bool>{};
     set_state(ServiceState::Starting);
     load_watchlist();
     subscribe_topics();
@@ -97,6 +109,11 @@ void MonitorCoordinator::start(RefreshHandler refresh) {
 void MonitorCoordinator::pause() {
     if (!started_)
         return;
+    // Nothing is queued for later: no replay of the paused period.
+    if (events_timer_)
+        events_timer_->stop();
+    dirty_symbols_.clear();
+    pending_provisional_.clear();
     set_state(ServiceState::Paused);
     persist_service_state(QStringLiteral("paused"));
 }
@@ -114,6 +131,8 @@ void MonitorCoordinator::stop() {
     shutting_down_ = true;
     if (events_timer_)
         events_timer_->stop();
+    dirty_symbols_.clear();
+    pending_provisional_.clear();
     release_topics();
     for (QTimer* timer : {refresh_timer_, health_timer_, catalog_timer_}) {
         if (timer)
@@ -128,6 +147,8 @@ void MonitorCoordinator::shutdown() {
     shutting_down_ = true;
     if (events_timer_)
         events_timer_->stop();
+    dirty_symbols_.clear();
+    pending_provisional_.clear();
     release_topics();
     for (QTimer* timer : {refresh_timer_, health_timer_, catalog_timer_}) {
         if (timer)
@@ -212,8 +233,12 @@ void MonitorCoordinator::on_mtf(const QString& topic, const QVariant& value) {
         return;
     last_message_hash_.insert(cache_key, digest);
     latest_mtf_.insert(symbol, value.toMap());
-    dirty_symbols_.insert(symbol);
-    schedule_event_flush();
+    last_mtf_seq_.insert(symbol, ++mtf_sequence_);
+    // While PAUSED the payload is cached for health only: no event work.
+    if (detection_allowed(state_)) {
+        dirty_symbols_.insert(symbol);
+        schedule_event_flush();
+    }
 
     InstrumentHealth& health = health_[symbol];
     health.lastDataMs = QDateTime::currentMSecsSinceEpoch();
@@ -254,28 +279,34 @@ void MonitorCoordinator::on_provisional(const QString& topic, const QVariant& va
         return;
     const QString symbol = rest.left(split);
     const QString timeframe = rest.mid(split + 1);
-    if (!watches_.contains(symbol))
+    if (!watches_.contains(symbol) || !detection_allowed(state_))
         return;
     const QByteArray raw = QJsonDocument::fromVariant(value).toJson(QJsonDocument::Compact);
     const QByteArray digest = QCryptographicHash::hash(raw, QCryptographicHash::Sha1);
     if (last_message_hash_.value(topic) == digest)
         return;
     last_message_hash_.insert(topic, digest);
-    // Kept until the matching MTF snapshot (same refresh) gives the anchor
-    // needed to date the forming-bar detections.
-    pending_provisional_.insert(symbol + QLatin1Char('|') + timeframe, value.toList());
+    // Kept until a NEWER MTF snapshot gives the anchor needed to date the
+    // forming-bar detections. An older snapshot is never used.
+    pending_provisional_.insert(
+        symbol + QLatin1Char('|') + timeframe,
+        PendingProvisional{value.toList(), QDateTime::currentMSecsSinceEpoch(),
+                           last_mtf_seq_.value(symbol, 0)});
     dirty_symbols_.insert(symbol);
     schedule_event_flush();
 }
 
 void MonitorCoordinator::schedule_event_flush() {
-    if (shutting_down_ || events_in_flight_ || events_timer_->isActive())
-        return;
-    events_timer_->start();
+    const FlushDecision decision = decide_flush(
+        shutting_down_, detection_allowed(state_), events_in_flight_,
+        events_timer_->isActive(), !dirty_symbols_.isEmpty());
+    if (decision.launch)
+        events_timer_->start();
 }
 
 void MonitorCoordinator::flush_events() {
-    if (events_in_flight_ || shutting_down_ || dirty_symbols_.isEmpty())
+    if (events_in_flight_ || shutting_down_ || !detection_allowed(state_) ||
+        dirty_symbols_.isEmpty())
         return;
 
     QJsonArray instruments;
@@ -290,17 +321,40 @@ void MonitorCoordinator::flush_events() {
         row.insert(QStringLiteral("mtf"), QJsonObject::fromVariantMap(mtf.value()));
         QJsonObject provisional;
         const QString prefix = symbol + QLatin1Char('|');
+        const qint64 latest_seq = last_mtf_seq_.value(symbol);
+        const qint64 now_ms = QDateTime::currentMSecsSinceEpoch();
         for (auto it = pending_provisional_.begin(); it != pending_provisional_.end();) {
             if (!it.key().startsWith(prefix)) {
                 ++it;
                 continue;
             }
-            provisional.insert(it.key().mid(prefix.size()),
-                               QJsonArray::fromVariantList(it.value()));
-            it = pending_provisional_.erase(it);
+            const PendingProvisional pending = it.value();
+            if (provisional_anchor_ready(pending.mtfSeqAtArrival, latest_seq)) {
+                provisional.insert(it.key().mid(prefix.size()),
+                                   QJsonArray::fromVariantList(pending.items));
+                it = pending_provisional_.erase(it);
+            } else if (now_ms - pending.arrivedMs > kProvisionalTtlMs) {
+                emit event_data_insufficient(
+                    symbol, tr("provisional item expired without a matching MTF snapshot"));
+                it = pending_provisional_.erase(it);
+            } else {
+                ++it; // keep waiting for its own MTF, never an older one
+            }
         }
         if (!provisional.isEmpty())
             row.insert(QStringLiteral("provisional"), provisional);
+        QJsonObject sweep_state;
+        for (const QString& timeframe : watches_.value(symbol).timeframes) {
+            const QString base = symbol + QLatin1Char('|') + timeframe + QLatin1Char('|');
+            sweep_state.insert(
+                timeframe,
+                QJsonObject{
+                    {QStringLiteral("swept_high"),
+                     flag_state_.value(base + QStringLiteral("swept_high"), false)},
+                    {QStringLiteral("swept_low"),
+                     flag_state_.value(base + QStringLiteral("swept_low"), false)}});
+        }
+        row.insert(QStringLiteral("sweep_state"), sweep_state);
         instruments.append(row);
     }
     dirty_symbols_.clear();
@@ -312,22 +366,29 @@ void MonitorCoordinator::flush_events() {
     batch.insert(QStringLiteral("instruments"), instruments);
     const QByteArray data = QJsonDocument(batch).toJson(QJsonDocument::Compact);
 
+    const quint64 token = active_token_;
     events_in_flight_ = true;
     python::PythonRunner::instance().run(
         kAnalystScript, {"monitor-events", "--data", "-"},
-        [this](python::PythonResult result) {
+        [this, token](python::PythonResult result) {
+            if (!run_token_.current(token))
+                return; // answer from a previous run: touch nothing
             events_in_flight_ = false;
             if (shutting_down_)
                 return;
             if (!result.success) {
                 emit event_error(QString(), result.error.isEmpty() ? result.output.left(200)
                                                                    : result.error);
+                if (!dirty_symbols_.isEmpty())
+                    schedule_event_flush();
                 return;
             }
             const QJsonDocument document =
                 QJsonDocument::fromJson(python::extract_json(result.output).toUtf8());
             if (!document.isObject()) {
                 emit event_error(QString(), QStringLiteral("invalid monitor-events JSON"));
+                if (!dirty_symbols_.isEmpty())
+                    schedule_event_flush();
                 return;
             }
             const QJsonObject object = document.object();
@@ -338,11 +399,30 @@ void MonitorCoordinator::flush_events() {
                 emit event_error(error.value(QStringLiteral("symbol")).toString(),
                                  error.value(QStringLiteral("error")).toString());
             }
+            // Persist the sweep edge state: a restart must not replay an
+            // active sweep as a new event.
+            const QJsonObject next_flags = object.value(QStringLiteral("sweep_state")).toObject();
+            for (auto symbol_it = next_flags.begin(); symbol_it != next_flags.end(); ++symbol_it) {
+                const QJsonObject sides_by_tf = symbol_it.value().toObject();
+                for (auto tf_it = sides_by_tf.begin(); tf_it != sides_by_tf.end(); ++tf_it) {
+                    const QJsonObject sides = tf_it.value().toObject();
+                    for (auto side_it = sides.begin(); side_it != sides.end(); ++side_it) {
+                        const QString key = symbol_it.key() + QLatin1Char('|') + tf_it.key() +
+                                            QLatin1Char('|') + side_it.key();
+                        const bool active = side_it.value().toBool();
+                        flag_state_.insert(key, active);
+                        (void)MonitorEventRepository::instance().set_flag(key, active);
+                    }
+                }
+            }
             const QJsonObject stats = object.value(QStringLiteral("stats")).toObject();
-            const int merged = stats.value(QStringLiteral("duplicates_merged")).toInt();
+            const int merged = stats.value(QStringLiteral("duplicates_merged_in_batch")).toInt();
             if (merged > 0)
                 emit event_duplicate_ignored(
                     QStringLiteral("%1 merged in batch").arg(merged));
+            // F1: work that arrived during the call is not lost.
+            if (!dirty_symbols_.isEmpty())
+                schedule_event_flush();
         },
         {}, data);
 }
@@ -454,6 +534,9 @@ Result<MonitorInstrument> MonitorCoordinator::add_instrument(const QString& symb
     const QString trimmed = symbol.trimmed();
     if (trimmed.isEmpty())
         return Result<MonitorInstrument>::err("symbol is required");
+    if (!watches_.contains(trimmed) && watches_.size() >= kMaxWatchedInstruments)
+        return Result<MonitorInstrument>::err(
+            QStringLiteral("watchlist limit (%1) reached").arg(kMaxWatchedInstruments).toStdString());
     for (const QString& timeframe : timeframes) {
         if (timeframe_seconds(timeframe) <= 0)
             return Result<MonitorInstrument>::err(
@@ -475,15 +558,44 @@ Result<MonitorInstrument> MonitorCoordinator::add_instrument(const QString& symb
 }
 
 Result<void> MonitorCoordinator::remove_instrument(const QString& id) {
+    QString symbol;
+    for (auto it = watches_.constBegin(); it != watches_.constEnd(); ++it) {
+        if (it.value().id == id) {
+            symbol = it.key();
+            break;
+        }
+    }
     auto removed = MonitorWatchRepository::instance().remove(id);
     if (removed.is_err())
         return removed;
-    for (auto it = watches_.begin(); it != watches_.end(); ++it) {
-        if (it.value().id == id) {
-            health_.remove(it.key());
-            watches_.erase(it);
-            break;
+    if (!symbol.isEmpty()) {
+        watches_.remove(symbol);
+        health_.remove(symbol);
+        // Purge every cached fingerprint of this instrument.
+        latest_mtf_.remove(symbol);
+        last_mtf_seq_.remove(symbol);
+        last_message_hash_.remove(QStringLiteral("mtf:") + symbol);
+        const QString provisional_prefix =
+            QStringLiteral("smc:provisional:") + symbol + QLatin1Char(':');
+        for (auto it = last_message_hash_.begin(); it != last_message_hash_.end();) {
+            if (it.key().startsWith(provisional_prefix))
+                it = last_message_hash_.erase(it);
+            else
+                ++it;
         }
+        for (auto it = pending_provisional_.begin(); it != pending_provisional_.end();) {
+            if (it.key().startsWith(symbol + QLatin1Char('|')))
+                it = pending_provisional_.erase(it);
+            else
+                ++it;
+        }
+        for (auto it = flag_state_.begin(); it != flag_state_.end();) {
+            if (it.key().startsWith(symbol + QLatin1Char('|')))
+                it = flag_state_.erase(it);
+            else
+                ++it;
+        }
+        (void)MonitorEventRepository::instance().clear_flags(symbol + QLatin1Char('|'));
     }
     emit watchlist_changed();
     return Result<void>::ok();

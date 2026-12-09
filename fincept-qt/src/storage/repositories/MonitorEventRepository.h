@@ -17,6 +17,9 @@ class MonitorEventRepository : public BaseRepository<monitor::MonitorEvent> {
                                                   const QString& symbol = {}) const;
     Result<monitor::MonitorEvent> get(const QString& id) const;
     Result<int> history_count(const QString& eventId) const;
+    Result<QHash<QString, bool>> flags() const;
+    Result<void> set_flag(const QString& key, bool active) const;
+    Result<void> clear_flags(const QString& prefix) const;
 
   private:
     MonitorEventRepository() = default;
