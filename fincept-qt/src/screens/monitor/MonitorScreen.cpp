@@ -2,6 +2,7 @@
 
 #include "core/events/EventBus.h"
 #include "monitor/MonitorCoordinator.h"
+#include "monitor/MonitorNotificationService.h"
 #include "monitor/MonitorQualificationService.h"
 #include "storage/repositories/MonitorEventRepository.h"
 #include "storage/repositories/MonitorQualificationRepository.h"
@@ -231,6 +232,31 @@ void MonitorScreen::build_ui() {
                                     tr("Session"), tr("Tokens")});
     tabs_->addTab(research_table_, tr("Research"));
 
+    auto* notifications_page = new QWidget(tabs_);
+    auto* notifications_layout = new QVBoxLayout(notifications_page);
+    notifications_layout->setContentsMargins(4, 4, 4, 4);
+    auto* notification_filters = new QHBoxLayout;
+    notification_category_filter_ = new QComboBox(notifications_page);
+    notification_category_filter_->addItems({tr("All categories"), "market", "health",
+                                             "qualification", "research", "operational"});
+    notification_status_filter_ = new QComboBox(notifications_page);
+    notification_status_filter_->addItems({tr("All statuses"), "recorded", "pending",
+                                           "delivered", "failed"});
+    notification_filters->addWidget(notification_category_filter_);
+    notification_filters->addWidget(notification_status_filter_);
+    notification_filters->addStretch(1);
+    notifications_layout->addLayout(notification_filters);
+    auto* notification_split = new QSplitter(Qt::Vertical, notifications_page);
+    notification_table_ = new QTableWidget(notification_split);
+    prepare_table(notification_table_, {tr("Date"), tr("Instrument"), tr("Category"),
+                                        tr("Priority"), tr("Title"), tr("Status"),
+                                        tr("Reference")});
+    notification_detail_ = new QTextBrowser(notification_split);
+    notification_split->addWidget(notification_table_);
+    notification_split->addWidget(notification_detail_);
+    notifications_layout->addWidget(notification_split);
+    tabs_->addTab(notifications_page, tr("Notifications"));
+
     auto* budget_page = new QWidget(tabs_);
     auto* budget_layout = new QVBoxLayout(budget_page);
     budget_layout->setContentsMargins(4, 4, 4, 4);
@@ -357,6 +383,34 @@ void MonitorScreen::build_ui() {
     });
     connect(save, &QPushButton::clicked, this, &MonitorScreen::save_policy);
     connect(auto_research_, &QCheckBox::toggled, this, &MonitorScreen::set_auto_research);
+    connect(notification_category_filter_, &QComboBox::currentIndexChanged, this,
+            [this](int) { refresh_notifications(); });
+    connect(notification_status_filter_, &QComboBox::currentIndexChanged, this,
+            [this](int) { refresh_notifications(); });
+    connect(notification_table_, &QTableWidget::cellClicked, this, [this](int row, int) {
+        auto* item = notification_table_->item(row, 0);
+        if (!item)
+            return;
+        const QString id = item->data(Qt::UserRole).toString();
+        const auto deliveries = monitor::MonitorNotificationService::instance().deliveries(id);
+        QString text;
+        if (deliveries.is_err()) {
+            text = QString::fromStdString(deliveries.error());
+        } else if (deliveries.value().isEmpty()) {
+            text = tr("No external channel configured: this notification is in the local "
+                      "history only and was delivered nowhere.");
+        } else {
+            for (const auto& delivery : deliveries.value())
+                text += tr("%1: %2, attempts %3, next %4, error %5\n")
+                            .arg(delivery.channel, delivery.status)
+                            .arg(delivery.attempts)
+                            .arg(delivery.nextAttemptAt.isEmpty() ? QStringLiteral("-")
+                                                                 : delivery.nextAttemptAt,
+                                 delivery.lastError.isEmpty() ? QStringLiteral("-")
+                                                              : delivery.lastError);
+        }
+        notification_detail_->setPlainText(text);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -400,6 +454,14 @@ void MonitorScreen::connect_services() {
             [this](int, int) { refresh_all(); });
     connect(&qualification, &monitor::MonitorQualificationService::error_occurred, this,
             [this](const QString& error) { set_notice(error, true); });
+
+    auto& notifications = monitor::MonitorNotificationService::instance();
+    connect(&notifications, &monitor::MonitorNotificationService::history_changed, this,
+            [this] { refresh_notifications(); });
+    connect(&notifications, &monitor::MonitorNotificationService::notification_recorded, this,
+            [this](const monitor::NotificationRecord&) { refresh_notifications(); });
+    connect(&notifications, &monitor::MonitorNotificationService::delivery_changed, this,
+            [this](const QString&, const QString&, const QString&) { refresh_notifications(); });
 }
 
 void MonitorScreen::apply_service_state() {
@@ -478,6 +540,7 @@ void MonitorScreen::refresh_all() {
     refresh_qualifications();
     refresh_events();
     refresh_research();
+    refresh_notifications();
     refresh_watchlist();
     refresh_budget();
     refresh_summary();
@@ -750,6 +813,44 @@ void MonitorScreen::refresh_research() {
         set_cell(research_table_, row, 9,
                  QStringLiteral("%1 / %2").arg(optional_number(job.promptTokens),
                                               optional_number(job.completionTokens)));
+    }
+}
+
+void MonitorScreen::refresh_notifications() {
+    if (!notification_table_)
+        return;
+    const QString category = notification_category_filter_->currentIndex() == 0
+                                 ? QString()
+                                 : notification_category_filter_->currentText();
+    const QString status = notification_status_filter_->currentIndex() == 0
+                               ? QString()
+                               : notification_status_filter_->currentText();
+    const auto rows =
+        monitor::MonitorNotificationService::instance().recent(100, {}, category, status);
+    if (rows.is_err())
+        return;
+    QStringList signature{category, status};
+    for (const auto& row : rows.value())
+        signature << row.id << row.status;
+    if (last_signature_.value(QStringLiteral("notifications")) ==
+        signature.join(QLatin1Char('|')))
+        return;
+    last_signature_.insert(QStringLiteral("notifications"), signature.join(QLatin1Char('|')));
+
+    notification_table_->setRowCount(0);
+    for (const auto& row : rows.value()) {
+        const int index = notification_table_->rowCount();
+        notification_table_->insertRow(index);
+        auto* date = new QTableWidgetItem(row.createdAt);
+        date->setData(Qt::UserRole, row.id);
+        notification_table_->setItem(index, 0, date);
+        set_cell(notification_table_, index, 1, row.symbol);
+        set_cell(notification_table_, index, 2, row.category);
+        set_cell(notification_table_, index, 3, QString::number(row.priority));
+        set_cell(notification_table_, index, 4, row.title);
+        set_cell(notification_table_, index, 5, row.status);
+        set_cell(notification_table_, index, 6,
+                 row.referenceType + QStringLiteral(": ") + row.referenceId);
     }
 }
 

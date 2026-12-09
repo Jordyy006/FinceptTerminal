@@ -43,6 +43,7 @@
 #include "datahub/TopicPolicy.h"
 #include "mcp/McpInit.h"
 #include "monitor/MonitorCoordinator.h"
+#include "monitor/MonitorNotificationService.h"
 #include "monitor/MonitorQualificationService.h"
 #include "monitor/MonitorSelftest.h"
 #include "screens/monitor/MonitorViewData.h"
@@ -761,6 +762,7 @@ int main(int argc, char* argv[]) {
 
         // Monitoring first: stop timers/subscriptions while DataHub is alive,
         // without overwriting the user's saved RUNNING/PAUSED choice.
+        fincept::monitor::MonitorNotificationService::instance().stop();
         fincept::monitor::MonitorQualificationService::instance().stop();
         fincept::monitor::MonitorCoordinator::instance().shutdown();
 
@@ -1386,6 +1388,7 @@ int main(int argc, char* argv[]) {
     fincept::register_migration_v067(); // Autonomous market monitoring watchlist
     fincept::register_migration_v068(); // Normalized SMC monitor events
     fincept::register_migration_v069(); // Monitor qualifications and research jobs
+    fincept::register_migration_v070(); // Monitor notification history
 
     // ── Open the main database ────────────────────────────────────────────────
     // The terminal never runs without its database. Every failure ends in a
@@ -1996,6 +1999,9 @@ int main(int argc, char* argv[]) {
     // P4.3 qualification/dispatch runs headless; automatic research stays OFF
     // until the user enables it (monitor.automatic_research_enabled).
     fincept::monitor::MonitorQualificationService::instance().start();
+    // P4.5: persist and deliver monitoring notifications (external channels
+    // remain off until monitor.notify.external_enabled is set).
+    fincept::monitor::MonitorNotificationService::instance().start();
 
     // Centralized paper mark-to-market + order matching. Runs independent of which
     // screen is open so paper positions (equity AND F&O) keep their P&L live and

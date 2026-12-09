@@ -1334,3 +1334,122 @@ AUDIT_PHASE4.md
 
 `feat(p4.4): autonomous monitoring dashboard` sur `main`, **non poussé**.
 Aucun run CI déclenché, aucune compilation lancée.
+
+---
+
+# P4.5 - Notifications fiables, historique persistant et traçabilité
+
+## A. État initial
+
+- HEAD `77b73d3` (P4.4), `main`, arbre propre, quatre commits locaux non poussés.
+- Migrations : v069 → v070 disponible.
+- Aucun run CI lancé, aucun build local possible.
+
+## B. Diagnostic
+
+`NotificationService` (C++) :
+- 15 providers enregistrés, **dont `NtfyProvider`** ; credentials dans `SettingsRepository` (`notif_<provider>`).
+- historique **en mémoire** seulement (`QVector<NotificationRecord>`), pas de SQLite ;
+- `send()` filtre par trigger et diffuse à tous les providers actifs ;
+- `send_to(provider, req, cb)` permet une livraison par canal avec résultat ;
+- aucun retry, aucune trace de livraison persistée.
+
+`WatchlistAlertService` et `ScanMonitor` réutilisent déjà `NotificationService` avec des cooldowns en mémoire. Rien de persistant.
+
+Lacunes P4.5 : décision de notification déterministe, déduplication persistante, historique local, tentatives par canal, reprise après redémarrage, consultation dans le Dashboard.
+
+## C. Architecture réalisée
+
+```
+services (événements, santé, qualification, jobs)
+        │ signaux Qt
+        ▼
+MonitorNotification.cpp   décision pure (catégorie, priorité, clé sémantique, message)
+        ▼
+MonitorNotificationService  déduplication SQLite, cooldown, claim atomique, retries bornés
+        ▼
+NotificationService::send_to(existing providers)   livraison asynchrone
+        ▼
+monitor_notification / monitor_notification_delivery
+        ▼
+MonitorScreen > Notifications (historique, filtres, détail par canal)
+```
+
+Décisions :
+- **Aucune activation implicite** : `monitor.notify.external_enabled` vaut faux par défaut ; l’historique local fonctionne même sans canal externe.
+- **Une ligne locale n’est pas une livraison** : statuts séparés (`recorded`, `pending`, `delivered`, `failed`).
+- Clé sémantique : `market|instrument|dedup_key|confirmation`,
+  `health|instrument|état`, `qualification|id|état`,
+  `research|job|état`, `operational|sha1(message)`.
+- Le statut de confirmation n’est jamais promu par la notification ; une promotion
+  provisoire → confirmée a une clé distincte et reste libellée avec son statut réel.
+- Cooldown par instrument, **jamais** appliqué aux transitions critiques
+  (perte MT5, récupération, invalidation).
+- Claim atomique : `UPDATE ... WHERE status='pending'` ; un seul gagnant.
+- Au démarrage, les livraisons restées `sending` repassent `pending` et sont retentées.
+- Retries bornés (`max_attempts`, backoff linéaire), état terminal `failed`.
+
+## D. Fichiers
+
+**Créés**
+```
+src/monitor/MonitorNotification.h/.cpp
+src/monitor/MonitorNotificationStore.h/.cpp
+src/monitor/MonitorNotificationService.h/.cpp
+src/storage/sqlite/migrations/v070_monitor_notifications.cpp
+```
+**Modifiés**
+```
+src/monitor/MonitorSchema.h, MonitorSelftest.cpp
+src/app/main.cpp, LegacyRootAdoption.cpp
+src/storage/sqlite/migrations/MigrationRunner.h
+src/screens/monitor/MonitorScreen.h/.cpp
+scripts/custom/tests/test_monitor_guard.py
+CMakeLists.txt, AUDIT_PHASE4.md
+```
+
+## E. Base de données (v070)
+
+- `monitor_notification` : id, `dedup_key UNIQUE`, symbol, category, event_type,
+  priority, title, message, reference_type/id, status, created_at.
+- `monitor_notification_delivery` : notification_id, channel, status, attempts,
+  last_attempt_at, next_attempt_at, delivered_at, last_error,
+  `UNIQUE(notification_id, channel)`.
+- Index sur symbole/date, statut de notification et échéances de livraison.
+- Migration idempotente (`IF NOT EXISTS`), enregistrée dans `main.cpp`,
+  `MigrationRunner.h` et `LegacyRootAdoption` (`kKnownHighestMigration = 70`).
+- Les politiques restent dans `SettingsRepository` (`monitor.notify.*`).
+
+## F. Tests
+
+- Python : `test_monitor_guard.py` étendu (chaîne de notification réutilisant
+  `NotificationService`, sans `NtfyProvider` dupliqué, sans `research.db`,
+  sans `order_send` ni `LlmService`). **290 tests verts** sur 20 suites.
+- C++ ajouté à `--selftest-monitor` mais **non exécuté** : politique de
+  notification (provisoire libellé, promotion à clé distincte, santé critique,
+  cooldown), store (insertion, déduplication, livraison unique, claim unique,
+  reprise `sending` → `pending`, filtres, persistance).
+- Aucun test de livraison réseau réelle : ni ntfy ni autre provider sollicité.
+
+## G. Limites connues
+
+- **C++ non compilé et non exécuté** ; CI non lancée.
+- La livraison externe n’est pas testée (pas de réseau, pas de provider réel).
+- Idempotence fournisseur non garantie : un crash entre acceptation ntfy et
+  acquittement local peut produire une livraison externe répétée. Les clés
+  stables et le claim réduisent le risque ; ils ne le suppriment pas.
+- L’agrégation de tous les événements d’un instrument en une qualification
+  reste une limite P4.3 : les notifications reprennent les verdicts réels
+  (`MTF`/`Validator`) sans prétendre à un setup unique.
+- Aucun coût monétaire n’est affiché ou inventé : le ledger ne contient que les
+  tokens réellement rapportés.
+- L’activation des canaux externes reste manuelle et explicite.
+
+## H. Commit local
+
+`feat(p4.5): persistent monitoring notifications and delivery trace` sur
+`main`, **non poussé**. Aucun run CI, aucune compilation.
+
+## I. État de la phase
+
+`P4_5_IMPLEMENTED_PENDING_P4_6_VALIDATION`

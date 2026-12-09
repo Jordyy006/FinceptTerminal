@@ -51,6 +51,7 @@ class MonitorScreen : public QWidget {
     void refresh_events();
     void refresh_qualifications();
     void refresh_research();
+    void refresh_notifications();
     void refresh_budget();
     void refresh_summary();
 
@@ -93,6 +94,10 @@ class MonitorScreen : public QWidget {
     QTableWidget* qualification_table_ = nullptr;
     QTextBrowser* qualification_detail_ = nullptr;
     QTableWidget* research_table_ = nullptr;
+    QComboBox* notification_category_filter_ = nullptr;
+    QComboBox* notification_status_filter_ = nullptr;
+    QTableWidget* notification_table_ = nullptr;
+    QTextBrowser* notification_detail_ = nullptr;
     QLabel* budget_total_ = nullptr;
     QLabel* budget_note_ = nullptr;
     QTableWidget* budget_instrument_table_ = nullptr;

@@ -1108,6 +1108,8 @@ set(STORAGE_SOURCES
     # P4.3 qualifications, idempotent research jobs and budget ledger.
     src/storage/sqlite/migrations/v069_monitor_qualifications.cpp
     src/storage/repositories/MonitorQualificationRepository.cpp
+    # P4.5 notification history and delivery attempts.
+    src/storage/sqlite/migrations/v070_monitor_notifications.cpp
     # Symbol system WP2: the local instrument index (repository, bundled seed, async service).
     src/storage/repositories/SymbolMasterRepository.cpp
     src/services/instruments/SymbolSeed.cpp
@@ -1380,6 +1382,9 @@ set(MONITOR_SOURCES
     src/monitor/MonitorCoordinator.cpp
     src/monitor/MonitorQualificationStore.cpp
     src/monitor/MonitorQualificationService.cpp
+    src/monitor/MonitorNotification.cpp
+    src/monitor/MonitorNotificationStore.cpp
+    src/monitor/MonitorNotificationService.cpp
     src/monitor/MonitorSelftest.cpp
     # P4.4 dashboard (view only: no business loop in the widget).
     src/screens/monitor/MonitorViewData.cpp
@@ -3811,6 +3816,9 @@ set_source_files_properties(
     src/monitor/MonitorCoordinator.cpp
     src/monitor/MonitorQualificationStore.cpp
     src/monitor/MonitorQualificationService.cpp
+    src/monitor/MonitorNotification.cpp
+    src/monitor/MonitorNotificationStore.cpp
+    src/monitor/MonitorNotificationService.cpp
     src/monitor/MonitorSelftest.cpp
     src/screens/monitor/MonitorViewData.cpp
     src/screens/monitor/MonitorScreen.cpp

@@ -51,6 +51,17 @@ def test_reliability_wiring_is_present():
     assert text.count("schedule_event_flush()") >= 3
 
 
+def test_notification_chain_reuses_the_existing_engine():
+    text = (MONITOR / "MonitorNotificationService.cpp").read_text(encoding="utf-8")
+    # The existing dispatcher/providers are called, never re-implemented.
+    assert "NotificationService::instance()" in text
+    assert "NtfyProvider" not in text
+    assert "new NotificationService" not in text
+    assert "research.db" not in text
+    assert "order_send" not in text
+    assert "LlmService" not in text
+
+
 def test_events_are_normalized_in_one_batched_call():
     text = (MONITOR / "MonitorCoordinator.cpp").read_text(encoding="utf-8")
     # One CLI call for the whole dirty set - never inside the per-symbol loop.

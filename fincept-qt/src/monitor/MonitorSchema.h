@@ -148,4 +148,45 @@ inline constexpr int kMonitorQualificationSchemaCount =
     static_cast<int>(sizeof(kMonitorQualificationSchema) /
                      sizeof(kMonitorQualificationSchema[0]));
 
+// P4.5: local notification history and per-channel delivery attempts.
+// A local row is NOT a delivered notification.
+inline constexpr const char* kMonitorNotificationSchema[] = {
+    "CREATE TABLE IF NOT EXISTS monitor_notification ("
+    " id TEXT PRIMARY KEY,"
+    " dedup_key TEXT NOT NULL UNIQUE,"
+    " symbol TEXT,"
+    " category TEXT NOT NULL,"
+    " event_type TEXT,"
+    " priority INTEGER NOT NULL DEFAULT 0,"
+    " title TEXT,"
+    " message TEXT,"
+    " reference_type TEXT,"
+    " reference_id TEXT,"
+    " status TEXT NOT NULL,"
+    " created_at TEXT NOT NULL"
+    ")",
+    "CREATE INDEX IF NOT EXISTS idx_monitor_notification_symbol "
+    "ON monitor_notification(symbol, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_monitor_notification_status "
+    "ON monitor_notification(status)",
+    "CREATE TABLE IF NOT EXISTS monitor_notification_delivery ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " notification_id TEXT NOT NULL,"
+    " channel TEXT NOT NULL,"
+    " status TEXT NOT NULL,"
+    " attempts INTEGER NOT NULL DEFAULT 0,"
+    " last_attempt_at TEXT,"
+    " next_attempt_at TEXT,"
+    " delivered_at TEXT,"
+    " last_error TEXT,"
+    " UNIQUE(notification_id, channel)"
+    ")",
+    "CREATE INDEX IF NOT EXISTS idx_monitor_notification_delivery_due "
+    "ON monitor_notification_delivery(status, next_attempt_at)",
+};
+
+inline constexpr int kMonitorNotificationSchemaCount =
+    static_cast<int>(sizeof(kMonitorNotificationSchema) /
+                     sizeof(kMonitorNotificationSchema[0]));
+
 } // namespace fincept::monitor

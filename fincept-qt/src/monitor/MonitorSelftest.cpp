@@ -4,12 +4,15 @@
 #include "monitor/MonitorCatalog.h"
 #include "monitor/MonitorEvent.h"
 #include "monitor/MonitorEventStore.h"
+#include "monitor/MonitorNotification.h"
+#include "monitor/MonitorNotificationStore.h"
 #include "monitor/MonitorQualificationStore.h"
 #include "monitor/MonitorTypes.h"
 #include "monitor/MonitorWatchStore.h"
 
 #include <QJsonObject>
 
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QSqlDatabase>
@@ -426,6 +429,140 @@ void test_qualification_store() {
     QFile::remove(path);
 }
 
+void test_notification_policy() {
+    NotificationPolicy policy; // external channels OFF by default
+    MonitorEvent event;
+    event.eventId = QStringLiteral("evt-1");
+    event.dedupKey = QStringLiteral("k1");
+    event.instrument = QStringLiteral("V75");
+    event.timeframe = QStringLiteral("M15");
+    event.eventType = QStringLiteral("BOS");
+    event.direction = QStringLiteral("bullish");
+    event.level = 100.0;
+    event.priority = 60;
+    event.eventTimeUtc = QStringLiteral("2026-01-10T10:00:00Z");
+    event.confirmationStatus = QStringLiteral("provisional");
+
+    const auto provisional = decide_for_event(event, policy);
+    check("provisional is labelled",
+          provisional.notify && provisional.message.contains(QStringLiteral("PROVISIONAL")) &&
+              !provisional.external);
+    MonitorEvent confirmed = event;
+    confirmed.confirmationStatus = QStringLiteral("confirmed");
+    check("promotion has a distinct key",
+          decide_for_event(confirmed, policy).dedupKey != provisional.dedupKey);
+    policy.notifyProvisional = false;
+    check("provisional can be disabled", !decide_for_event(event, policy).notify);
+    policy.notifyProvisional = true;
+
+    InstrumentHealth up;
+    up.symbol = QStringLiteral("V75");
+    up.state = InstrumentState::Connected;
+    InstrumentHealth down = up;
+    down.state = InstrumentState::Disconnected;
+    down.detail = QStringLiteral("pipe closed");
+    check("health loss is critical",
+          decide_for_health(up.symbol, up, down, policy).critical);
+    check("health recovery is critical",
+          decide_for_health(down.symbol, down, up, policy).critical);
+    check("health without transition is ignored",
+          !decide_for_health(up.symbol, up, up, policy).notify);
+
+    QJsonObject qualification{
+        {QStringLiteral("qualification_id"), QStringLiteral("q1")},
+        {QStringLiteral("instrument"), QStringLiteral("V75")},
+        {QStringLiteral("scenario"), QStringLiteral("execution_confirmation")},
+        {QStringLiteral("mtf_verdict"), QStringLiteral("CAUTION")},
+        {QStringLiteral("validator_verdict"), QStringLiteral("NOT_RUN")}};
+    const auto validated =
+        decide_for_qualification(qualification, QStringLiteral("AWAITING_CONFIRMATION"),
+                                 QStringLiteral("VALIDATED"), policy);
+    check("validated message keeps the real verdicts",
+          validated.notify && validated.message.contains(QStringLiteral("CAUTION")) &&
+              validated.message.contains(QStringLiteral("NOT_RUN")) &&
+              validated.message.contains(QStringLiteral("no order")));
+    check("repeated qualification state is ignored",
+          !decide_for_qualification(qualification, QStringLiteral("VALIDATED"),
+                                    QStringLiteral("VALIDATED"), policy).notify);
+
+    ResearchJob job;
+    job.id = QStringLiteral("j1");
+    job.state = QStringLiteral("completed");
+    job.profile = QStringLiteral("setup_analysis");
+    job.sessionId = QStringLiteral("s1");
+    check("research completion notifies",
+          decide_for_research(job, QStringLiteral("V75"), QStringLiteral("running"), policy).notify);
+    check("research without transition is ignored",
+          !decide_for_research(job, QStringLiteral("V75"), QStringLiteral("completed"),
+                               policy).notify);
+
+    NotificationDecision normal;
+    normal.notify = true;
+    const auto loss = decide_for_health(up.symbol, up, down, policy);
+    check("cooldown never hides a critical transition", cooldown_allows(loss, 300, 1));
+    check("cooldown blocks a normal repeat", !cooldown_allows(normal, 300, 1));
+    check("cooldown expires", cooldown_allows(normal, 300, 301));
+}
+
+void test_notification_store() {
+    const QString path = AppPaths::temp_file(
+        QStringLiteral("monitor-notify-selftest-%1.db").arg(unique_suffix()));
+    const QString connection = QStringLiteral("monitor-notify-selftest-%1").arg(unique_suffix());
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        db.setDatabaseName(path);
+        const bool opened = db.open();
+        check("notification sqlite opens", opened, db.lastError().text());
+        if (opened) {
+            check("notification schema applies", MonitorNotificationStore::ensure_schema(db).is_ok());
+            MonitorNotificationStore store(db);
+            NotificationRecord record;
+            record.id = QStringLiteral("n1");
+            record.dedupKey = QStringLiteral("market|V75|k1|confirmed");
+            record.symbol = QStringLiteral("V75");
+            record.category = QStringLiteral("market");
+            record.eventType = QStringLiteral("BOS");
+            record.priority = 60;
+            record.title = QStringLiteral("title");
+            record.message = QStringLiteral("message");
+            record.status = QStringLiteral("recorded");
+            record.createdAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+            const auto first = store.insert(record);
+            check("notification inserted", first.is_ok() && first.value());
+            const auto again = store.insert(record);
+            check("notification deduplicated", again.is_ok() && !again.value());
+            check("delivery created",
+                  store.ensure_delivery(record.id, QStringLiteral("ntfy")).is_ok());
+            check("delivery is unique",
+                  store.ensure_delivery(record.id, QStringLiteral("ntfy")).is_ok() &&
+                      store.deliveries(record.id).value().size() == 1);
+            const auto due = store.due_deliveries();
+            check("delivery is due", due.is_ok() && due.value().size() == 1);
+            const qint64 delivery_id = due.value().first().id;
+            check("first claim wins", store.claim_delivery(delivery_id).value());
+            check("second claim loses", !store.claim_delivery(delivery_id).value());
+            check("delivery released after crash",
+                  store.release_sending().is_ok() &&
+                      store.deliveries(record.id).value().first().status ==
+                          QStringLiteral("pending"));
+            check("delivery claimed again", store.claim_delivery(delivery_id).value());
+            check("delivery finished",
+                  store.finish_delivery(delivery_id, QStringLiteral("delivered"), {}, {})
+                      .is_ok());
+            check("notification status updated",
+                  store.set_notification_status(record.id, QStringLiteral("delivered")).is_ok());
+            check("latest filter finds it",
+                  store.recent(10, QStringLiteral("V75"), QStringLiteral("market"),
+                               QStringLiteral("delivered")).value().size() == 1);
+            check("last notification time known",
+                  store.last_notification_ms(QStringLiteral("V75")).value() >= 0);
+        }
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(connection);
+    QFile::remove(path);
+}
+
 } // namespace
 
 int run_monitor_selftest() {
@@ -436,6 +573,8 @@ int run_monitor_selftest() {
     test_watch_store();
     test_event_store();
     test_qualification_store();
+    test_notification_policy();
+    test_notification_store();
     std::printf("%d monitor check(s) failed\n", failures);
     return failures == 0 ? 0 : 1;
 }
