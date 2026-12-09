@@ -101,7 +101,8 @@ jobs:
                    tests/test_backtest_engine.py tests/test_market_context.py \
                    tests/test_research_team.py tests/test_knowledge_base.py \
                    tests/test_intel_hub.py tests/test_workspace.py \
-                   tests/test_research_workflow.py; do
+                   tests/test_research_workflow.py tests/test_mt5_batch.py \
+                   tests/test_monitor_guard.py; do
             echo "===== $t ====="
             "$PY" "$t"
           done

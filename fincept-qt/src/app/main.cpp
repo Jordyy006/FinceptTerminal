@@ -42,6 +42,8 @@
 #include "datahub/Mt5Producer.h"
 #include "datahub/TopicPolicy.h"
 #include "mcp/McpInit.h"
+#include "monitor/MonitorCoordinator.h"
+#include "monitor/MonitorSelftest.h"
 #include "mcp/ProviderToolFormatSelfTest.h"
 #include "mcp/ToolSelfTest.h"
 #include "mcp/core/CoreToolsSelfTest.h"
@@ -755,6 +757,10 @@ int main(int argc, char* argv[]) {
         // or holding cache locks — after the app is gone. No-op when idle.
         fincept::python::PythonSetupManager::instance().cancel(/*wait_for_exit=*/true);
 
+        // Monitoring first: stop timers/subscriptions while DataHub is alive,
+        // without overwriting the user's saved RUNNING/PAUSED choice.
+        fincept::monitor::MonitorCoordinator::instance().shutdown();
+
         // Every running script together with what it started (a connector
         // behind `fincept_connector.py run`, a backtest's workers): killed as a
         // tree, queue dropped, cached credentials forgotten. No-op when no
@@ -849,7 +855,10 @@ int main(int argc, char* argv[]) {
     // Custom SMC/MT5 producer. Read-only market data; it fetches nothing until
     // a screen requests an `smc:*` topic. Allocated without a QObject parent so
     // it outlives the DataHub singleton during static destruction.
-    fincept::datahub::DataHub::instance().register_producer(new fincept::datahub::Mt5Producer());
+    // Kept as a pointer so the monitoring service can ask for ONE batched MT5
+    // refresh (Mt5Producer::refresh_watchlist) instead of a process per symbol.
+    auto* mt5_producer = new fincept::datahub::Mt5Producer();
+    fincept::datahub::DataHub::instance().register_producer(mt5_producer);
 
     // ── Pre-warm the dashboard topics ────────────────────────────────────────
     // The user spends real time on the login / setup / recovery flow before
@@ -1371,6 +1380,7 @@ int main(int argc, char* argv[]) {
     fincept::register_migration_v064(); // M&A saved cases, Alt Investments fund book / holdings / DD
     fincept::register_migration_v065(); // Derivatives position book + saved strategies
     fincept::register_migration_v066(); // Notes board (v065 is the Derivatives position book)
+    fincept::register_migration_v067(); // Autonomous market monitoring watchlist
 
     // ── Open the main database ────────────────────────────────────────────────
     // The terminal never runs without its database. Every failure ends in a
@@ -1913,6 +1923,7 @@ int main(int argc, char* argv[]) {
         {"--selftest-portfolio-monitor", &fincept::trading::run_portfolio_monitor_selftest},
         {"--selftest-portfolio-replication", &fincept::trading::replication::run_portfolio_replication_selftest},
         {"--selftest-arena", &fincept::arena::run_arena_selftest},
+        {"--selftest-monitor", &fincept::monitor::run_monitor_selftest},
     };
 
     for (int i = 1; i < argc; ++i) {
@@ -1968,6 +1979,14 @@ int main(int argc, char* argv[]) {
     // normal startup) start it exactly once. Candle fetching is native C++ (broker
     // REST / native Yahoo), so it does not require the Python env to be ready.
     fincept::algo::ScanMonitor::instance().start();
+
+    // Autonomous Market Monitoring (P4.1): headless service, independent of
+    // any screen. The MT5 refresh is ONE batched Python process for the whole
+    // watchlist (Mt5Producer::refresh_watchlist), never one per instrument.
+    fincept::monitor::MonitorCoordinator::instance().start(
+        [mt5_producer](const QStringList& symbols, std::function<void(bool)> done) {
+            mt5_producer->refresh_watchlist(symbols, std::move(done));
+        });
 
     // Centralized paper mark-to-market + order matching. Runs independent of which
     // screen is open so paper positions (equity AND F&O) keep their P&L live and

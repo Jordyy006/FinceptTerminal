@@ -117,6 +117,23 @@ void Mt5Producer::fetch_snapshot(const QString& symbol, const QString& timeframe
         });
 }
 
+void Mt5Producer::publish_mtf_result(const QString& symbol, const QJsonObject& result) {
+    auto& hub = DataHub::instance();
+    // Republish each timeframe's analysis so the chart tab can switch
+    // timeframe without a new MT5 round trip.
+    const QJsonObject per_tf = result.value("timeframes").toObject();
+    for (auto it = per_tf.begin(); it != per_tf.end(); ++it) {
+        const QJsonObject entry = it.value().toObject();
+        if (entry.contains("analysis"))
+            hub.publish(QStringLiteral("smc:analysis:%1:%2").arg(symbol, it.key()),
+                        entry.value("analysis").toVariant());
+        if (entry.contains("provisional"))
+            hub.publish(QStringLiteral("smc:provisional:%1:%2").arg(symbol, it.key()),
+                        entry.value("provisional").toVariant());
+    }
+    hub.publish(QStringLiteral("smc:mtf:%1").arg(symbol), result.toVariantMap());
+}
+
 void Mt5Producer::fetch_mtf(const QString& symbol) {
     const QString topic = QStringLiteral("smc:mtf:%1").arg(symbol);
     python::PythonRunner::instance().run(
@@ -129,21 +146,55 @@ void Mt5Producer::fetch_mtf(const QString& symbol) {
                 fail(topic, error);
                 return;
             }
-            auto& hub = DataHub::instance();
-            // Republish each timeframe's analysis so the chart tab can switch
-            // timeframe without a new MT5 round trip.
-            const QJsonObject per_tf = obj.value("timeframes").toObject();
-            for (auto it = per_tf.begin(); it != per_tf.end(); ++it) {
-                const QJsonObject entry = it.value().toObject();
-                if (entry.contains("analysis"))
-                    hub.publish(QStringLiteral("smc:analysis:%1:%2").arg(symbol, it.key()),
-                                entry.value("analysis").toVariant());
-                if (entry.contains("provisional"))
-                    hub.publish(QStringLiteral("smc:provisional:%1:%2").arg(symbol, it.key()),
-                                entry.value("provisional").toVariant());
-            }
-            hub.publish(topic, obj.toVariantMap());
+            publish_mtf_result(symbol, obj);
         });
+}
+
+void Mt5Producer::refresh_watchlist(const QStringList& symbols, std::function<void(bool)> done) {
+    if (symbols.isEmpty()) {
+        if (done)
+            done(true);
+        return;
+    }
+    if (batch_in_flight_) { // coalesce to the latest list
+        pending_batch_ = symbols;
+        pending_batch_done_ = std::move(done);
+        return;
+    }
+    batch_in_flight_ = true;
+    QJsonObject request;
+    request.insert(QStringLiteral("symbols"), QJsonArray::fromStringList(symbols));
+    request.insert(QStringLiteral("timeframes"), QString::fromLatin1(kMtfTimeframes));
+    request.insert(QStringLiteral("count"), 300);
+    python::PythonRunner::instance().run(
+        kMt5Script, {"--mtf-batch", "-"},
+        [this, done = std::move(done)](python::PythonResult r) {
+            batch_in_flight_ = false;
+            QString error;
+            const QJsonObject obj = parse_result(r, &error);
+            bool ok = error.isEmpty();
+            if (ok) {
+                const QJsonObject received = obj.value(QStringLiteral("symbols")).toObject();
+                for (auto it = received.begin(); it != received.end(); ++it)
+                    publish_mtf_result(it.key(), it.value().toObject());
+                const QJsonObject errors = obj.value(QStringLiteral("errors")).toObject();
+                for (auto it = errors.begin(); it != errors.end(); ++it)
+                    fail(QStringLiteral("smc:mtf:%1").arg(it.key()), it.value().toString());
+                ok = !received.isEmpty();
+            } else {
+                fail(QStringLiteral("mt5:watchlist"), error);
+            }
+            if (done)
+                done(ok);
+            if (!pending_batch_.isEmpty()) {
+                const QStringList next = pending_batch_;
+                auto next_done = pending_batch_done_;
+                pending_batch_.clear();
+                pending_batch_done_ = nullptr;
+                refresh_watchlist(next, std::move(next_done));
+            }
+        },
+        {}, QJsonDocument(request).toJson(QJsonDocument::Compact));
 }
 
 void Mt5Producer::fetch_account(const QString& account_id) {

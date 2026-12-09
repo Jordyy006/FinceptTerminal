@@ -1,5 +1,6 @@
 #include "screens/ai_research/AiResearchScreen.h"
 
+#include "core/config/AppPaths.h"
 #include "datahub/DataHub.h"
 #include "python/PythonRunner.h"
 #include "services/llm/LlmService.h"
@@ -971,8 +972,10 @@ void AiResearchScreen::call_python(const QString& stage, const QString& script,
 }
 
 QString AiResearchScreen::temp_json(const QJsonObject& obj) const {
-    const QString path = QDir(QDir::tempPath()).filePath(
-        QStringLiteral("fincept_research_%1.json")
+    // Edition-owned temp folder: the private build's uninstaller sweeps
+    // %TEMP%\fincept_*, so a fixed shared name must never be used there.
+    const QString path = AppPaths::temp_file(
+        QStringLiteral("research_%1.json")
             .arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
     QFile file(path);
     if (file.open(QIODevice::WriteOnly))

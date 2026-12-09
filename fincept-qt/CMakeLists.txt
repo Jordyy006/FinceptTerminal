@@ -1099,6 +1099,9 @@ set(STORAGE_SOURCES
     # Notes board: status / order / review rows, named boards, wall layout (v065 is Derivatives').
     src/storage/sqlite/migrations/v066_notes_board.cpp
     src/storage/repositories/NoteBoardRepository.cpp
+    # Autonomous market monitoring watchlist (P4.1).
+    src/storage/sqlite/migrations/v067_market_monitoring.cpp
+    src/storage/repositories/MonitorWatchRepository.cpp
     # Symbol system WP2: the local instrument index (repository, bundled seed, async service).
     src/storage/repositories/SymbolMasterRepository.cpp
     src/services/instruments/SymbolSeed.cpp
@@ -1358,6 +1361,16 @@ set(ALGO_ENGINE_SOURCES
     src/algo_engine/fno/FnoStrategyPreview.cpp
     src/algo_engine/fno/FnoDataBridge.cpp
     src/algo_engine/fno/FnoExecution.cpp
+)
+
+# Autonomous Market Monitoring (P4.1) - headless service, pure helpers and
+# the headless self-test. No LLM, no order path.
+set(MONITOR_SOURCES
+    src/monitor/MonitorTypes.cpp
+    src/monitor/MonitorCatalog.cpp
+    src/monitor/MonitorWatchStore.cpp
+    src/monitor/MonitorCoordinator.cpp
+    src/monitor/MonitorSelftest.cpp
 )
 
 # Services
@@ -3770,6 +3783,14 @@ set_source_files_properties(
 set_source_files_properties(
     src/storage/sqlite/migrations/v066_notes_board.cpp
     src/storage/repositories/NoteBoardRepository.cpp
+    # P4.1 monitoring: file-scope helpers (mon_, v067) stay out of unity batches.
+    src/storage/sqlite/migrations/v067_market_monitoring.cpp
+    src/storage/repositories/MonitorWatchRepository.cpp
+    src/monitor/MonitorTypes.cpp
+    src/monitor/MonitorCatalog.cpp
+    src/monitor/MonitorWatchStore.cpp
+    src/monitor/MonitorCoordinator.cpp
+    src/monitor/MonitorSelftest.cpp
     src/ui/widgets/ScreenCommandBar.cpp
     src/ui/widgets/ScreenStatusBar.cpp
     # ui::FlowLayout / ui::KeySortProxy (file-scope helpers prefixed ksp_): kept out for the same reason.
@@ -3974,6 +3995,7 @@ add_executable(FinceptTerminal ${_FINCEPT_EXE_FLAGS}
     ${MCP_SOURCES}
     ${TRADING_SOURCES}
     ${ALGO_ENGINE_SOURCES}
+    ${MONITOR_SOURCES}
     ${SERVICE_SOURCES}
     ${UI_SOURCES}
     ${SCREEN_SOURCES}

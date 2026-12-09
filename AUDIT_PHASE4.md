@@ -714,3 +714,106 @@ tranchées pendant l'implémentation.
 Limites de l'audit : MT5 réel et provider LLM non sollicités dans cet
 environnement ; la CI du HEAD était encore en cours ; aucun test de charge du
 fan-out de processus n'a encore été exécuté.
+
+---
+
+# P4.1 - Monitoring Service & Multi-Instrument Watchlist (implémentation)
+
+## A. Objectif
+
+Un service de surveillance multi-instruments, persistant, non bloquant,
+restaurable après redémarrage, sans détection SMC avancée, sans qualification
+événementielle et **sans aucun déclenchement de recherche IA** (P4.2/P4.3).
+
+## B. Architecture réellement implémentée
+
+| Fichier | Rôle |
+|---|---|
+| `src/monitor/MonitorTypes.h/.cpp` | états, `MonitorInstrument`, `InstrumentHealth`, fraîcheur par timeframe, `SingleFlightGate`, plan de batch, évaluation pure de la santé |
+| `src/monitor/MonitorSchema.h` | DDL `monitor_watch` partagé migration / self-test |
+| `src/monitor/MonitorWatchStore.h/.cpp` | SQL réel sur un `QSqlDatabase` injecté (CRUD, schéma) |
+| `src/storage/repositories/MonitorWatchRepository.h/.cpp` | singleton applicatif au-dessus du store |
+| `src/monitor/MonitorCatalog.h/.cpp` | catalogue `mt5:symbols` (nom, catégorie, `as_of`) |
+| `src/monitor/MonitorCoordinator.h/.cpp` | service headless : cycle de vie, abonnements DataHub, fraîcheur, batch MT5, restauration |
+| `src/monitor/MonitorSelftest.h/.cpp` | `--selftest-monitor` headless |
+| `src/storage/sqlite/migrations/v067_market_monitoring.cpp` | migration v067 |
+| `tests/test_mt5_batch.py` | preuve : une seule session MT5 pour N instruments |
+| `tests/test_monitor_guard.py` | garde-fou source : aucun LLM, aucun chemin d'ordre, un seul abonnement par topic |
+
+## C. MT5 / DataHub
+
+- Catalogue : `mt5:symbols` via `Mt5Producer` (déjà existant), rafraîchi toutes
+  les 5 minutes sans interrompre la surveillance.
+- Snapshots : `smc:mtf:*` (déjà produit par `Mt5Producer`).
+- Erreurs : `subscribe_pattern_errors("smc:*")` et `subscribe_errors("mt5:symbols")`.
+- **Un seul processus Python par cycle** : `Mt5Producer::refresh_watchlist()`
+  envoie la watchlist entière à `mt5_provider.py --mtf-batch -`, qui fait
+  **un** `initialize()` puis itère les symboles. Le test `test_mt5_batch.py`
+  vérifie : 1 initialize, 1 shutdown, 6 appels rates pour 3 symboles × 2 TF,
+  et l'isolation d'un symbole en erreur.
+- `refresh_watchlist` est single-flight : un appel pendant un batch remplace
+  la liste en attente (jamais deux batches concurrents).
+- Aucun `symbol_select()` sur tout le catalogue : seuls les instruments
+  demandés sont sélectionnés par MT5 au moment du fetch.
+
+## D. Persistance
+
+Migration **v067_market_monitoring** : table `monitor_watch`
+(`id, symbol UNIQUE, category, timeframes, enabled, sort_order, created_at,
+updated_at`) + index `enabled`. Configuration globale dans
+`SettingsRepository` (`monitor.service_state`). La watchlist est restaurée au
+démarrage ; les sessions de recherche resteront dans `research.db` (P4.3).
+
+## E. États
+
+Service : `STOPPED, STARTING, RUNNING, PAUSED, DEGRADED, ERROR, STOPPING`.
+Instrument : `DISABLED, CONNECTING, CONNECTED, DISCONNECTED, STALE, ERROR`.
+La machine à états événementielle de P4.3 n'est pas implémentée ; ses signaux
+et ses points d'entrée sont réservés.
+
+## F. Cycle de vie et concurrence
+
+- `MonitorCoordinator` est un singleton possédé par l'application, démarré
+  dans `main.cpp` après `ScanMonitor`, arrêté proprement avant
+  `PythonRunner::shutdown()`.
+- `shutdown()` ne réécrit pas le choix utilisateur : un run `RUNNING` est
+  restauré au démarrage suivant. `stop()` (action utilisateur) mémorise
+  `STOPPED`, `pause()` mémorise `PAUSED`, `resume()` mémorise `RUNNING`.
+- Tout vit sur le thread principal ; les appels Python et LLM sont
+  asynchrones (`PythonRunner`, `LlmService`). Aucune attente bloquante.
+- Le refresh MT5 est borné par le `SingleFlightGate` + un watchdog de 120 s.
+- Une erreur d'un instrument est isolée : état `ERROR`/`STALE` pour lui,
+  les autres continuent.
+- Aucune déconnexion MT5 ne déclenche de recherche : la recherche IA est
+  `research_enabled() == false` en P4.1.
+
+## G. Contrats d'interface
+
+Signaux Qt du coordinateur (prêts pour le dashboard P4.4) :
+`state_changed(ServiceState)`,
+`instrument_health_changed(symbol, InstrumentHealth)`,
+`watchlist_changed()`, `catalog_changed(int)`, `error_occurred(QString)`.
+API : `start/pause/resume/stop/shutdown`, `watchlist`, `add_instrument`,
+`remove_instrument`, `set_instrument_enabled`, `set_timeframes`, `health`,
+`health_all`, `catalogAvailable/Count/AsOf`.
+
+## H. Tests
+
+- `--selftest-monitor` : helpers purs (états, fraîcheur), gate single-flight,
+  plan de batch, règles de santé, catalogue, CRUD SQLite réel + fermeture /
+  réouverture du fichier.
+- `test_mt5_batch.py` : une session pour N instruments, isolation d'échec.
+- `test_monitor_guard.py` : aucun `LlmService`/`order_send`/`OrderRiskGate`,
+  pas de second DataHub/Mt5Producer, un seul abonnement par topic.
+- Suite Python complète : **245 tests verts**.
+- C++ : compilation et `--selftest-monitor` exécutés par la CI Windows
+  (résultat du run dans le compte rendu).
+
+## I. Limites restantes
+
+- Pas encore de Dashboard complet (P4.4) : seuls les signaux sont exposés.
+- Pas de détection d'événements SMC ni de qualification (P4.2/P4.3).
+- La fraîcheur par timeframe dépend des indicateurs `stale` du payload MTF et
+  de l'âge du topic ; une TF absente est marquée `missing`, jamais supposée
+  fraîche.
+- Aucune session de recherche n'est créée en P4.1.

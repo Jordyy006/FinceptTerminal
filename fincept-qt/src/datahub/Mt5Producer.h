@@ -17,10 +17,13 @@
 #include "datahub/Producer.h"
 
 #include <QDateTime>
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
+
+#include <functional>
 
 namespace fincept::datahub {
 
@@ -33,15 +36,25 @@ class Mt5Producer : public QObject, public Producer {
     void refresh(const QStringList& topics) override;
     int max_requests_per_sec() const override { return 5; }
 
+    /// MTF for several symbols in ONE Python process, published on the usual
+    /// per-symbol topics (smc:mtf / smc:analysis / smc:provisional).
+    /// Single-flight: a call during a running batch replaces the pending list.
+    /// `done` receives true when the batch produced at least one symbol.
+    void refresh_watchlist(const QStringList& symbols, std::function<void(bool)> done = {});
+
   private:
     void fetch_snapshot(const QString& symbol, const QString& timeframe);
     void fetch_mtf(const QString& symbol);
     void fetch_account(const QString& account_id);
     void fetch_symbols(bool force);
+    void publish_mtf_result(const QString& symbol, const QJsonObject& result);
     void fail(const QString& topic, const QString& error);
 
     QDateTime symbols_fetched_at_;
     QVariantMap symbols_cache_;
+    bool batch_in_flight_ = false;
+    QStringList pending_batch_;
+    std::function<void(bool)> pending_batch_done_;
 };
 
 } // namespace fincept::datahub

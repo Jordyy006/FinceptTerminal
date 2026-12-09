@@ -193,6 +193,58 @@ def fetch_mtf(symbol: str, timeframes: Sequence[str], count: int = 300,
     }
 
 
+def fetch_mtf_many(symbols: Sequence[str], timeframes: Sequence[str], count: int = 300,
+                   as_of: datetime | None = None) -> dict:
+    """MTF for several symbols inside ONE MT5 session.
+
+    The monitoring service watches N instruments; one process per instrument
+    would saturate PythonRunner (3 concurrent slots). The whole watchlist
+    shares a single initialize()/shutdown(), and each symbol is isolated: one
+    failure lands in `errors` while the others still return.
+    """
+    as_of = as_of or datetime.now(timezone.utc)
+    mt5 = _mt5()
+    if not mt5.initialize():
+        raise RuntimeError(f"initialize failed: {mt5.last_error()}")
+    out: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    try:
+        for symbol in symbols:
+            try:
+                info = mt5.symbol_info(symbol)
+                if info is None:
+                    raise RuntimeError(f"unknown symbol {symbol}: {mt5.last_error()}")
+                if not info.visible:
+                    mt5.symbol_select(symbol, True)
+                closed_by_tf = {}
+                per_tf = {}
+                for tf in timeframes:
+                    if tf not in TIMEFRAMES:
+                        raise RuntimeError(f"unsupported timeframe {tf}")
+                    rates = mt5.copy_rates_from_pos(symbol, getattr(mt5, TIMEFRAMES[tf]), 0, count)
+                    if rates is None or len(rates) == 0:
+                        raise RuntimeError(f"no rates for {symbol} {tf}: {mt5.last_error()}")
+                    rows = [_candle(symbol, tf, c, as_of) for c in rates]
+                    closed, forming = _split(rows)
+                    closed_by_tf[tf] = closed
+                    per_tf[tf] = {
+                        "count": len(closed),
+                        "forming": forming is not None,
+                        "last_closed": closed[-1].timestamp if closed else None,
+                        "analysis": analyze(closed) if closed else None,
+                        "provisional": provisional_overlay(closed, forming),
+                    }
+                out[symbol] = {"symbol": symbol, "as_of": _iso(as_of.timestamp()),
+                               "timeframes": per_tf,
+                               "mtf": analyze_mtf(closed_by_tf, as_of=as_of)}
+            except Exception as exc:  # isolate one instrument
+                errors[symbol] = f"{type(exc).__name__}: {exc}"
+    finally:
+        mt5.shutdown()
+    return {"as_of": _iso(as_of.timestamp()), "count": len(out),
+            "symbols": out, "errors": errors}
+
+
 def _sg(row, key, default=None):
     return row.get(key, default) if isinstance(row, dict) else getattr(row, key, default)
 
@@ -290,6 +342,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--analyze", action="store_true")
     p.add_argument("--mtf", nargs="?", const="H4,H1,M15,M5,M1", default=None,
                    help="comma-separated timeframes (default H4,H1,M15,M5,M1)")
+    p.add_argument("--mtf-batch", action="store_true",
+                   help="MTF for several symbols in ONE session; JSON list on stdin")
     p.add_argument("--as-of", default=None,
                    help="UTC decision instant (ISO-8601); defaults to now")
     p.add_argument("--account", action="store_true")
@@ -310,6 +364,17 @@ def main(argv: list[str] | None = None) -> int:
             result = symbols(a.group, a.visible_only)
         elif a.account:
             result = account_info()
+        elif a.mtf_batch:
+            raw = sys.stdin.read().strip()
+            request = json.loads(raw) if raw else []
+            if isinstance(request, dict):
+                batch_symbols = [str(s) for s in request.get("symbols") or []]
+                raw_tfs = request.get("timeframes") or a.mtf or "H4,H1,M15,M5,M1"
+            else:
+                batch_symbols = [str(s) for s in request]
+                raw_tfs = a.mtf or "H4,H1,M15,M5,M1"
+            batch_tfs = [t.strip().upper() for t in str(raw_tfs).split(",") if t.strip()]
+            result = fetch_mtf_many(batch_symbols, batch_tfs, a.count, as_of)
         elif a.mtf:
             tfs = [t.strip().upper() for t in a.mtf.split(",") if t.strip()]
             result = fetch_mtf(a.symbol, tfs, a.count, as_of)
