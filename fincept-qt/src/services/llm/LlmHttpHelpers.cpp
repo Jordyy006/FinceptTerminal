@@ -320,6 +320,12 @@ LlmService::SseDelta LlmService::parse_sse_chunk(const QString& data, const QStr
 
 // ── Token usage extraction ─────────────────────────────────────────────────
 void LlmService::parse_usage(LlmResponse& resp, const QJsonObject& rj, const QString& provider) {
+    if (resp.request_id.isEmpty()) {
+        // The provider's own response id, when the body carries one.
+        const QString body_id = rj["id"].toString(rj["responseId"].toString());
+        if (!body_id.isEmpty())
+            resp.request_id = body_id;
+    }
     if (rj.contains("usageMetadata")) { // Gemini generateContent
         const QJsonObject g = rj["usageMetadata"].toObject();
         resp.prompt_tokens = g["promptTokenCount"].toInt();

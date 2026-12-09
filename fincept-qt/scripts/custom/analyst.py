@@ -357,7 +357,7 @@ def cmd_research_evaluate(args) -> dict:
                   "attempts", "requested_max_output_tokens", "prompt_tokens",
                   "completion_tokens", "reasoning_tokens", "visible_output_tokens",
                   "total_tokens", "finish_reason", "request_id", "response_empty",
-                  "repair", "prior_agents_received", "prior_reports_count",
+                  "repair", "skipped", "reason", "prior_agents_received", "prior_reports_count",
                   "prior_parseable_agents", "prior_unusable_agents", "replanning_status")
     reports = {}
     for agent, value in raw.items():

@@ -349,6 +349,7 @@ void AiResearchScreen::launch(bool diagnostic_mode) {
     agent_prompts_ = QJsonArray();
     agent_answers_ = QJsonObject();
     prior_agents_.clear();
+    resolved_category_.clear();
     repair_attempted_.clear();
     repair_queue_.clear();
     repair_instructions_.clear();
@@ -386,6 +387,7 @@ void AiResearchScreen::launch(bool diagnostic_mode) {
                     // The session stores the category the context resolved
                     // (V75 -> synthetic), never the raw "auto" from the combo.
                     const QString resolved_category = info.value("category").toString();
+                    resolved_category_ = resolved_category;
                     call_python(QStringLiteral("workspace_start"), kResearchAnalyst,
                                 {"workspace", "--action", "start", "--instrument", instrument,
                                  "--category", resolved_category,
@@ -452,6 +454,14 @@ void AiResearchScreen::start_next_agent() {
     }
     const QJsonObject entry = agent_prompts_.at(agent_index_).toObject();
     const QString agent = entry.value("agent").toString();
+    // Applicability is decided BEFORE any model call: on a synthetic index,
+    // macro and news cannot be directional inputs. They stay in the run with
+    // an explicit NOT_APPLICABLE status instead of costing two LLM calls.
+    if (resolved_category_ == QStringLiteral("synthetic") &&
+        (agent == QStringLiteral("macro_analyst") || agent == QStringLiteral("news_analyst"))) {
+        record_not_applicable(agent);
+        return;
+    }
     current_prior_agents_.clear();
     current_replanning_status_.clear();
     if (prior_agents_.contains(agent) && !agent_answers_.isEmpty()) {
@@ -505,6 +515,51 @@ void AiResearchScreen::start_next_agent() {
         return;
     }
     dispatch_agent(agent, entry.value("messages").toArray());
+}
+
+void AiResearchScreen::record_not_applicable(const QString& agent) {
+    // Deterministic placeholder for a role that cannot contribute on this
+    // instrument. It is labelled host_generated and never claims a model call.
+    const bool macro = agent == QStringLiteral("macro_analyst");
+    QJsonObject payload;
+    payload.insert(QStringLiteral("agent"), agent);
+    payload.insert(QStringLiteral("role"), macro ? QStringLiteral("Macro Analyst")
+                                                : QStringLiteral("News Analyst"));
+    payload.insert(QStringLiteral("findings"), QJsonArray());
+    payload.insert(QStringLiteral("evidence"), QJsonArray());
+    payload.insert(QStringLiteral("scenarios"),
+                   QJsonObject{{QStringLiteral("bullish"), QJsonArray()},
+                               {QStringLiteral("bearish"), QJsonArray()}});
+    payload.insert(QStringLiteral("invalidations"), QJsonArray());
+    payload.insert(QStringLiteral("confidence"), QStringLiteral("low"));
+    payload.insert(QStringLiteral("insufficient_evidence"), true);
+    payload.insert(QStringLiteral("host_generated"), true);
+    payload.insert(QStringLiteral("note"), macro
+                 ? QStringLiteral("NOT_APPLICABLE: synthetic index - macro is not a directional factor")
+                 : QStringLiteral("NOT_APPLICABLE: synthetic index - news is informational only"));
+
+    QJsonObject envelope;
+    envelope.insert(QStringLiteral("response"),
+                    QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
+    envelope.insert(QStringLiteral("provider"), QString());
+    envelope.insert(QStringLiteral("model"), QString());
+    envelope.insert(QStringLiteral("attempts"), 0);
+    envelope.insert(QStringLiteral("retry_count"), 0);
+    envelope.insert(QStringLiteral("response_empty"), false);
+    envelope.insert(QStringLiteral("error"), QString());
+    envelope.insert(QStringLiteral("skipped"), QStringLiteral("not_applicable"));
+    envelope.insert(QStringLiteral("reason"),
+                    QStringLiteral("synthetic instrument: macro/news is not a directional input"));
+    agent_answers_.insert(agent, envelope);
+
+    if (agent_table_->item(agent_index_, 1))
+        agent_table_->item(agent_index_, 1)->setText(tr("NOT_APPLICABLE"));
+    if (agent_table_->item(agent_index_, 2))
+        agent_table_->item(agent_index_, 2)->setText(QStringLiteral("0"));
+    if (agent_table_->item(agent_index_, 3))
+        agent_table_->item(agent_index_, 3)->setText(QStringLiteral("0"));
+    ++agent_index_;
+    start_next_agent();
 }
 
 void AiResearchScreen::dispatch_agent(const QString& agent, const QJsonArray& messages) {

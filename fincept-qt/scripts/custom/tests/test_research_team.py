@@ -563,6 +563,22 @@ def test_trace_keeps_generation_metadata():
     assert row["request_id"] == "req-1"
 
 
+def test_unverified_smc_reference_is_advisory():
+    context = ctx()
+    context["zones"] = {"H1": [{"low": 88763.9, "high": 88800.0}]}
+    reports = {agent: {"payload": report(agent), "validation": {"ok": True}} for agent in ROLES}
+    reports["bear_researcher"]["payload"]["findings"] = [
+        "H1 OB at 88763.9 is the demand zone",
+        "M5 FVG at 99999.99 is the supply zone"]
+    findings = deterministic_red_team(context, reports)
+    flagged = [f for f in findings if f["kind"] == "unverified_reference"]
+    assert [f["cited_value"] for f in flagged] == ["99999.99"], flagged
+    assert flagged[0]["advisory"] is True
+    # Advisory findings never turn into a hard blocker for the conclusion.
+    result = synthesize(context, reports, findings)
+    assert result["ai_conclusion"] == "WAIT"
+
+
 def test_trace_carries_prior_report_provenance():
     execution = {"status": "success",
                  "prior_agents_received": ["bull_researcher", "bear_researcher"],

@@ -55,6 +55,7 @@ class AiResearchScreen : public QWidget {
     void run_diagnostics() { launch(true); }
     void start_next_agent();
     void dispatch_agent(const QString& agent, const QJsonArray& messages);
+    void record_not_applicable(const QString& agent);
     void on_llm_finished(const fincept::ai_chat::LlmResponse& response);
     void evaluate();
     void save_evaluation(const QJsonObject& result);
@@ -101,6 +102,7 @@ class AiResearchScreen : public QWidget {
     QString current_replanning_status_;
     QString context_path_;
     QString session_id_;
+    QString resolved_category_;
     QStringList diagnostic_lines_;
 
     QComboBox* instrument_ = nullptr;

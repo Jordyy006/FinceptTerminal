@@ -240,8 +240,43 @@ def test_full_research_chain():
         code, fetched = _call(["workspace", "--action", "get", "--db", db,
                                "--session", session["id"]])
         assert code == 0
-        assert fetched["result"]["decision"]["ai_conclusion"] in (
-            "WAIT", "NO_SETUP", "WATCH_OPPORTUNITY")
+        assert fetched["id"] == session["id"]
+        decision = fetched["result"]["decision"]
+        assert decision["ai_conclusion"] in ("WAIT", "NO_SETUP", "WATCH_OPPORTUNITY")
+        assert decision["engine_version"]
+        assert decision["debate_status"] in ("complete_debate", "partial_debate",
+                                             "insufficient_context")
+        # The ten traces survive the SQLite round-trip, metadata included.
+        trace = {row["agent_id"]: row for row in decision["agent_trace"]}
+        assert set(trace) == {entry["agent"] for entry in plan["agents"]}
+        assert all("generation_status" in row for row in trace.values())
+
+
+def test_not_applicable_agents_are_neither_errors_nor_missing():
+    code, context = _call(["context", "--data", "-", "--as-of", END,
+                           "--category", "auto"], _frames_payload())
+    assert code == 0, context
+    context_path = _write(context)
+    payload = {
+        "agent": "macro_analyst", "role": "Macro Analyst", "findings": [], "evidence": [],
+        "scenarios": {"bullish": [], "bearish": []}, "invalidations": [],
+        "confidence": "low", "insufficient_evidence": True, "host_generated": True,
+        "note": "NOT_APPLICABLE: synthetic index - macro is not a directional factor",
+    }
+    reports = {"macro_analyst": {
+        "response": json.dumps(payload), "provider": "", "model": "",
+        "skipped": "not_applicable",
+        "reason": "synthetic instrument: macro/news is not a directional input"}}
+    code, evaluated = _call(["research-evaluate", "--context", "@" + context_path,
+                             "--reports", "@" + _write(reports)])
+    assert code == 0, evaluated
+    trace = {row["agent_id"]: row for row in evaluated["agent_trace"]}
+    macro = trace["macro_analyst"]
+    assert macro["status"] == "not_applicable", macro
+    assert macro["generation_status"] == "not_applicable", macro
+    assert macro["validation_ok"] is True, macro
+    assert "macro_analyst" not in evaluated["decision"]["failed_validation_agents"]
+    assert "macro_analyst" not in evaluated["decision"]["agents_not_run"]
 
 
 if __name__ == "__main__":

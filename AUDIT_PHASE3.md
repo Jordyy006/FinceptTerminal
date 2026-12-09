@@ -1044,6 +1044,63 @@ OpenAI-compatible → réponse SSE → `LlmResponse` → enveloppe C++ →
   le profil stocké garde 4096 mais il est contourné pour AI Research
   uniquement (les autres écrans conservent leur profil).
 
+## 27. P3.13.5 - Fiabilisation finale de l'Agent Engine
+
+### 27.1 Applicabilité Macro/News avant appel (P3.13.5.1)
+
+Sur un instrument `synthetic`, `AiResearchScreen` n'appelle plus les modèles
+pour `macro_analyst` et `news_analyst`. Le rôle est enregistré avec un
+payload déterministe marqué `host_generated`, un statut `not_applicable` et
+une raison explicite. Ce payload est valide au sens du Validator
+(`insufficient_evidence=true`, note NOT_APPLICABLE, aucun chiffre) mais il
+n'est jamais présenté comme une réponse du modèle : provider/modèle restent
+vides, `meta_available=false`. La trace le classe `not_applicable` (ni erreur,
+ni `not_run`), et `failed_validation_agents` ne le contient pas. Deux appels
+LLM sont ainsi économisés par run synthétique.
+
+### 27.2 Provenance des références SMC (P3.13.5.2)
+
+Le Red Team déterministe vérifie chaque niveau « prix » cité à côté d'un mot SMC
+(OB, FVG, BOS, CHoCH, zone, protected, liquidité, support, résistance) contre
+les nombres du snapshot partagé. Un niveau introuvable produit un finding
+`unverified_reference` marqué `advisory: true` avec la valeur citée. Il ne
+devient jamais un blocker dur : le Validator et le verdict moteur sont
+inchangés. Objectif : exposer pourquoi un agent cite un niveau que la
+synthèse ne peut pas authentifier, sans assouplir la validation.
+
+### 27.3 request_id (P3.13.5.3)
+
+La capture ne dépend plus seulement des en-têtes HTTP : l'identifiant de
+génération présent dans les chunks SSE (`id`, ex. `gen-…`) est conservé en
+repli, ainsi que `id`/`responseId` du corps JSON pour les appels non
+streaming. Il traverse ensuite l'enveloppe, `_META_KEYS`, `agent_trace` et la
+session persistée. Si le provider n'en expose aucun, le champ reste absent.
+
+### 27.4 Contrats, débat et rapports antérieurs (P3.13.5.4)
+
+Vérifiés par les tests existants : identité exacte des dix prompts, schéma
+individualisé, `case_kind` déclaré, `debate_status`
+(`complete_debate|partial_debate|insufficient_context`), prior transmis aux
+rounds ultérieurs avec provenance, et classification
+`success|validation_failed|parse_error|llm_error|not_run|not_applicable`.
+
+### 27.5 Persistance et restauration (P3.13.5.5)
+
+Le test de chaîne complète vérifie désormais l'identifiant de session, la
+sauvegarde SQLite, puis la réouverture via `workspace get` : `engine_version`,
+`debate_status`, les dix `agent_trace` et leur `generation_status` sont
+restitués après le round-trip.
+
+### 27.6 Tests et limites
+
+Deux nouveaux tests plus un test étendu. Suite complète : **239 tests Python
+verts**. Aucun changement SMC/MTF/Validator.
+Reste P3.13.6 : refaire le run intégré avec exactement
+`deepseek/deepseek-v4.1-flash-1017:floor`. Le run du 9 décembre a validé
+l'orchestration et le budget avec un autre modèle OpenRouter, pas ce modèle.
+Le saut Macro/News, la capture `request_id` et la provenance advisory sont
+côté C++ pour partie : ils nécessitent le rebuild en cours.
+
 ### 16.2 Architecture AgentService / LlmService - décision documentée
 
 L'écran appelle `LlmService::chat_streaming` agent par agent au lieu de passer

@@ -346,6 +346,8 @@ def deterministic_red_team(context: dict, reports: dict) -> list[dict]:
     macro_na = ((context or {}).get("macro_news") or {}).get("not_applicable", False)
     missing = set(((context or {}).get("data_quality") or {}).get("missing_timeframes") or [])
     stats_available = bool(((context or {}).get("history_stats") or {}).get("available"))
+    context_prices = _context_prices(context)
+    flagged_references: set[tuple[str, str]] = set()
 
     for agent_id, entry in reports.items():
         payload = entry.get("payload") or {}
@@ -380,6 +382,21 @@ def deterministic_red_team(context: dict, reports: dict) -> list[dict]:
                         "detail": f"cites journal:{referenced} while that agent has no "
                                   "validated report in this run - historical data is not "
                                   "its current contribution"})
+        # Advisory only: an SMC level quoted by an agent must be findable in
+        # the shared snapshot it was allowed to read. It never changes the
+        # engine verdict and never feeds a hard blocker.
+        for text in _condition_texts(payload):
+            if not _SMC_REFERENCE.search(text):
+                continue
+            for cited in _price_levels(text):
+                key = (agent_id, cited)
+                if key in flagged_references or _matches_context(cited, context_prices):
+                    continue
+                flagged_references.add(key)
+                findings.append({
+                    "agent": agent_id, "kind": "unverified_reference", "advisory": True,
+                    "cited_value": cited,
+                    "detail": f"cites {cited} as an SMC level that is not in the shared snapshot"})
     if context_bias not in ("bullish", "bearish") and \
             any((r.get("payload") or {}).get("confidence") == "high" for r in reports.values()):
         findings.append({"agent": "red_team", "kind": "contradiction",
@@ -474,6 +491,61 @@ def _finding_facts(payload: dict) -> dict:
     return {"observed_confidence": payload.get("confidence"),
             "evidence_count": len(evidence),
             "payload_hash": _payload_hash(payload)}
+
+
+_SMC_REFERENCE = re.compile(
+    r"\b(OB|FVG|BOS|CHoCH|zone|protected|level|liquidity|support|resistance)\b", re.I)
+
+
+def _numbers_in(value, out: set[float]) -> None:
+    if isinstance(value, dict):
+        for item in value.values():
+            _numbers_in(item, out)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _numbers_in(item, out)
+    elif isinstance(value, bool):
+        return
+    elif isinstance(value, (int, float)):
+        out.add(float(value))
+    elif isinstance(value, str):
+        for token in _NUMBER.findall(value):
+            try:
+                out.add(float(token.replace(",", ".")))
+            except ValueError:
+                pass
+
+
+def _context_prices(context: dict) -> set[float]:
+    values: set[float] = set()
+    _numbers_in(context or {}, values)
+    return values
+
+
+def _matches_context(cited: str, values: set[float]) -> bool:
+    try:
+        number = float(cited)
+    except ValueError:
+        return False
+    decimals = len(cited.split(".", 1)[1]) if "." in cited else 0
+    return any(round(value, decimals) == round(number, decimals) for value in values)
+
+
+def _condition_texts(payload: dict) -> list[str]:
+    """Text fields where an agent may quote an SMC level."""
+    texts = []
+    for key in ("findings", "execution_blockers", "activation_conditions"):
+        texts.extend(str(v) for v in (payload.get(key) or []) if isinstance(v, str))
+    scenarios = payload.get("scenarios")
+    if isinstance(scenarios, dict):
+        for rows in scenarios.values():
+            texts.extend(str(v) for v in (rows or []) if isinstance(v, str))
+    for inv in payload.get("invalidations") or []:
+        if isinstance(inv, dict):
+            texts.append(str(inv.get("event") or inv.get("level") or ""))
+        else:
+            texts.append(str(inv))
+    return texts
 
 
 def _timeframes_in(text: str) -> list[str]:
@@ -655,6 +727,10 @@ def _agent_trace(reports: dict) -> list[dict]:
             errors = list(validation.get("errors") or []) if isinstance(validation, dict) else []
             if execution.get("status"):
                 status = execution["status"]
+            elif execution.get("skipped"):
+                # Declared inapplicable (e.g. macro/news on a synthetic index):
+                # neither an error nor a missing report.
+                status = str(execution["skipped"])
             elif entry.get("error") or execution.get("error"):
                 status = "llm_error"
             elif not isinstance(payload, dict):
@@ -692,6 +768,8 @@ def _agent_trace(reports: dict) -> list[dict]:
             generation_status = "malformed_json"
         elif status == "not_run":
             generation_status = "not_run"
+        elif status == "not_applicable":
+            generation_status = "not_applicable"
         elif status == "validation_failed":
             generation_status = "validation_failed"
         else:
@@ -728,7 +806,8 @@ def _agent_trace(reports: dict) -> list[dict]:
                     "prior_unusable_agents", "replanning_status",
                     "requested_max_output_tokens", "prompt_tokens", "completion_tokens",
                     "reasoning_tokens", "visible_output_tokens", "total_tokens",
-                    "finish_reason", "request_id", "response_empty", "repair"):
+                    "finish_reason", "request_id", "response_empty", "repair",
+                    "skipped", "reason"):
             if key in execution:
                 row[key] = execution[key]
         trace.append(row)

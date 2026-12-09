@@ -1246,6 +1246,7 @@ LlmResponse LlmService::do_streaming_request(const QString& user_message,
     bool tool_call_detected = false;
     bool saw_finish = false;      // the model reported a terminal finish_reason / message_stop
     QString final_finish_reason; // last non-empty finish_reason / stop_reason seen
+    QString stream_request_id;   // provider generation id carried by SSE chunks
     bool timed_out = false;       // idle watchdog fired
     QString stream_error;         // {"error": …} event delivered inside a 200 stream
     int anthropic_input_tokens = 0; // Anthropic reports these in message_start, not in the final usage event
@@ -1368,6 +1369,10 @@ LlmResponse LlmService::do_streaming_request(const QString& user_message,
                 auto usage_doc = QJsonDocument::fromJson(data.toUtf8());
                 if (!usage_doc.isNull() && usage_doc.isObject()) {
                     QJsonObject uobj = usage_doc.object();
+                    // OpenRouter/OpenAI-compatible chunks carry a generation id;
+                    // it is the provider request id when no header exposes one.
+                    if (stream_request_id.isEmpty() && uobj["id"].isString())
+                        stream_request_id = uobj["id"].toString();
                     if (uobj.contains("usage") && uobj["usage"].isObject())
                         final_usage_obj = uobj["usage"].toObject();
                     // A provider can fail AFTER the 200 has gone out (OpenRouter and
@@ -1511,6 +1516,8 @@ LlmResponse LlmService::do_streaming_request(const QString& user_message,
             break;
         }
     }
+    if (resp.request_id.isEmpty())
+        resp.request_id = stream_request_id;
 
     if (!in_think && !think_pending.isEmpty())
         on_chunk(think_pending, false);
