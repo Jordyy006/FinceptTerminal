@@ -1,9 +1,15 @@
 #include "monitor/MonitorCoordinator.h"
 
 #include "datahub/DataHub.h"
+#include "python/PythonRunner.h"
+#include "storage/repositories/MonitorEventRepository.h"
 #include "storage/repositories/SettingsRepository.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTimer>
 
 #include <utility>
@@ -17,6 +23,8 @@ constexpr int kRefreshIntervalMs = 30 * 1000;
 constexpr int kHealthIntervalMs = 5 * 1000;
 constexpr int kCatalogIntervalMs = 5 * 60 * 1000;
 constexpr int kRefreshWatchdogMs = 120 * 1000;
+constexpr int kEventFlushMs = 1500;
+constexpr const char* kAnalystScript = "custom/analyst.py";
 } // namespace
 
 MonitorCoordinator& MonitorCoordinator::instance() {
@@ -27,6 +35,7 @@ MonitorCoordinator& MonitorCoordinator::instance() {
 MonitorCoordinator::MonitorCoordinator() {
     qRegisterMetaType<ServiceState>("fincept::monitor::ServiceState");
     qRegisterMetaType<InstrumentHealth>("fincept::monitor::InstrumentHealth");
+    qRegisterMetaType<MonitorEvent>("fincept::monitor::MonitorEvent");
 
     refresh_timer_ = new QTimer(this);
     refresh_timer_->setInterval(kRefreshIntervalMs);
@@ -40,6 +49,13 @@ MonitorCoordinator::MonitorCoordinator() {
     catalog_timer_->setInterval(kCatalogIntervalMs);
     connect(catalog_timer_, &QTimer::timeout, this,
             [] { datahub::DataHub::instance().request(QStringLiteral("mt5:symbols")); });
+
+    // Coalesces a burst of MTF/provisional messages into ONE batched Python
+    // call for every dirty instrument.
+    events_timer_ = new QTimer(this);
+    events_timer_->setSingleShot(true);
+    events_timer_->setInterval(kEventFlushMs);
+    connect(events_timer_, &QTimer::timeout, this, &MonitorCoordinator::flush_events);
 }
 
 MonitorCoordinator::~MonitorCoordinator() {
@@ -56,6 +72,7 @@ void MonitorCoordinator::start(RefreshHandler refresh) {
     if (started_)
         return;
     started_ = true;
+    shutting_down_ = false;
     set_state(ServiceState::Starting);
     load_watchlist();
     subscribe_topics();
@@ -94,6 +111,9 @@ void MonitorCoordinator::resume() {
 
 void MonitorCoordinator::stop() {
     persist_service_state(QStringLiteral("stopped"));
+    shutting_down_ = true;
+    if (events_timer_)
+        events_timer_->stop();
     release_topics();
     for (QTimer* timer : {refresh_timer_, health_timer_, catalog_timer_}) {
         if (timer)
@@ -105,6 +125,9 @@ void MonitorCoordinator::stop() {
 
 void MonitorCoordinator::shutdown() {
     // Quit must not overwrite the user's last RUNNING/PAUSED choice.
+    shutting_down_ = true;
+    if (events_timer_)
+        events_timer_->stop();
     release_topics();
     for (QTimer* timer : {refresh_timer_, health_timer_, catalog_timer_}) {
         if (timer)
@@ -146,6 +169,10 @@ void MonitorCoordinator::subscribe_topics() {
                           [this](const QString& topic, const QVariant& value) {
                               on_mtf(topic, value);
                           });
+    hub.subscribe_pattern(this, QStringLiteral("smc:provisional:*"),
+                          [this](const QString& topic, const QVariant& value) {
+                              on_provisional(topic, value);
+                          });
     hub.subscribe_pattern(this, QStringLiteral("mt5:symbols*"),
                           [this](const QString&, const QVariant& value) { on_symbols(value); });
     hub.subscribe_pattern_errors(this, QStringLiteral("smc:*"),
@@ -177,6 +204,17 @@ void MonitorCoordinator::on_mtf(const QString& topic, const QVariant& value) {
     if (watch == watches_.constEnd())
         return;
 
+    // Message-level dedup: an identical republish is not a new observation.
+    const QByteArray raw = QJsonDocument::fromVariant(value).toJson(QJsonDocument::Compact);
+    const QByteArray digest = QCryptographicHash::hash(raw, QCryptographicHash::Sha1);
+    const QString cache_key = QStringLiteral("mtf:") + symbol;
+    if (last_message_hash_.value(cache_key) == digest)
+        return;
+    last_message_hash_.insert(cache_key, digest);
+    latest_mtf_.insert(symbol, value.toMap());
+    dirty_symbols_.insert(symbol);
+    schedule_event_flush();
+
     InstrumentHealth& health = health_[symbol];
     health.lastDataMs = QDateTime::currentMSecsSinceEpoch();
     health.lastError.clear();
@@ -198,6 +236,135 @@ void MonitorCoordinator::on_mtf(const QString& topic, const QVariant& value) {
     evaluate_health();
     if (state_ == ServiceState::Degraded)
         set_state(ServiceState::Running);
+    const InstrumentHealth current = health_.value(symbol);
+    if (!current.missingTimeframes.isEmpty() || !current.staleTimeframes.isEmpty())
+        emit event_data_insufficient(
+            symbol, tr("missing: %1; stale: %2")
+                        .arg(current.missingTimeframes.join(QLatin1Char(',')),
+                             current.staleTimeframes.join(QLatin1Char(','))));
+}
+
+void MonitorCoordinator::on_provisional(const QString& topic, const QVariant& value) {
+    const QString prefix = QStringLiteral("smc:provisional:");
+    if (!topic.startsWith(prefix))
+        return;
+    const QString rest = topic.mid(prefix.size());
+    const int split = rest.lastIndexOf(QLatin1Char(':'));
+    if (split <= 0)
+        return;
+    const QString symbol = rest.left(split);
+    const QString timeframe = rest.mid(split + 1);
+    if (!watches_.contains(symbol))
+        return;
+    const QByteArray raw = QJsonDocument::fromVariant(value).toJson(QJsonDocument::Compact);
+    const QByteArray digest = QCryptographicHash::hash(raw, QCryptographicHash::Sha1);
+    if (last_message_hash_.value(topic) == digest)
+        return;
+    last_message_hash_.insert(topic, digest);
+    // Kept until the matching MTF snapshot (same refresh) gives the anchor
+    // needed to date the forming-bar detections.
+    pending_provisional_.insert(symbol + QLatin1Char('|') + timeframe, value.toList());
+    dirty_symbols_.insert(symbol);
+    schedule_event_flush();
+}
+
+void MonitorCoordinator::schedule_event_flush() {
+    if (shutting_down_ || events_in_flight_ || events_timer_->isActive())
+        return;
+    events_timer_->start();
+}
+
+void MonitorCoordinator::flush_events() {
+    if (events_in_flight_ || shutting_down_ || dirty_symbols_.isEmpty())
+        return;
+
+    QJsonArray instruments;
+    for (const QString& symbol : std::as_const(dirty_symbols_)) {
+        const auto mtf = latest_mtf_.constFind(symbol);
+        const auto watch = watches_.constFind(symbol);
+        if (mtf == latest_mtf_.constEnd() || watch == watches_.constEnd())
+            continue;
+        QJsonObject row;
+        row.insert(QStringLiteral("symbol"), symbol);
+        row.insert(QStringLiteral("category"), watch->category);
+        row.insert(QStringLiteral("mtf"), QJsonObject::fromVariantMap(mtf.value()));
+        QJsonObject provisional;
+        const QString prefix = symbol + QLatin1Char('|');
+        for (auto it = pending_provisional_.begin(); it != pending_provisional_.end();) {
+            if (!it.key().startsWith(prefix)) {
+                ++it;
+                continue;
+            }
+            provisional.insert(it.key().mid(prefix.size()),
+                               QJsonArray::fromVariantList(it.value()));
+            it = pending_provisional_.erase(it);
+        }
+        if (!provisional.isEmpty())
+            row.insert(QStringLiteral("provisional"), provisional);
+        instruments.append(row);
+    }
+    dirty_symbols_.clear();
+    if (instruments.isEmpty())
+        return;
+
+    QJsonObject batch;
+    batch.insert(QStringLiteral("as_of"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    batch.insert(QStringLiteral("instruments"), instruments);
+    const QByteArray data = QJsonDocument(batch).toJson(QJsonDocument::Compact);
+
+    events_in_flight_ = true;
+    python::PythonRunner::instance().run(
+        kAnalystScript, {"monitor-events", "--data", "-"},
+        [this](python::PythonResult result) {
+            events_in_flight_ = false;
+            if (shutting_down_)
+                return;
+            if (!result.success) {
+                emit event_error(QString(), result.error.isEmpty() ? result.output.left(200)
+                                                                   : result.error);
+                return;
+            }
+            const QJsonDocument document =
+                QJsonDocument::fromJson(python::extract_json(result.output).toUtf8());
+            if (!document.isObject()) {
+                emit event_error(QString(), QStringLiteral("invalid monitor-events JSON"));
+                return;
+            }
+            const QJsonObject object = document.object();
+            for (const QJsonValue& value : object.value(QStringLiteral("events")).toArray())
+                apply_event(MonitorEvent::fromJson(value.toObject()));
+            for (const QJsonValue& value : object.value(QStringLiteral("errors")).toArray()) {
+                const QJsonObject error = value.toObject();
+                emit event_error(error.value(QStringLiteral("symbol")).toString(),
+                                 error.value(QStringLiteral("error")).toString());
+            }
+            const QJsonObject stats = object.value(QStringLiteral("stats")).toObject();
+            const int merged = stats.value(QStringLiteral("duplicates_merged")).toInt();
+            if (merged > 0)
+                emit event_duplicate_ignored(
+                    QStringLiteral("%1 merged in batch").arg(merged));
+        },
+        {}, data);
+}
+
+void MonitorCoordinator::apply_event(const MonitorEvent& event) {
+    const auto saved = MonitorEventRepository::instance().record(event);
+    if (saved.is_err()) {
+        emit event_error(event.instrument, QString::fromStdString(saved.error()));
+        return;
+    }
+    const MonitorEventStore::RecordResult& record = saved.value();
+    if (record.outcome == EventRecordOutcome::Duplicate) {
+        emit event_duplicate_ignored(event.dedupKey);
+        return;
+    }
+    emit event_detected(record.event);
+    if (record.event.confirmationStatus == QStringLiteral("confirmed"))
+        emit event_confirmed(record.event);
+    else if (record.event.confirmationStatus == QStringLiteral("provisional"))
+        emit event_provisional(record.event);
+    else if (record.event.confirmationStatus == QStringLiteral("invalidated"))
+        emit event_invalidated(record.event);
 }
 
 void MonitorCoordinator::on_topic_error(const QString& topic, const QString& error) {

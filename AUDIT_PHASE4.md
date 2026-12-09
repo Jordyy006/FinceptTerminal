@@ -817,3 +817,152 @@ API : `start/pause/resume/stop/shutdown`, `watchlist`, `add_instrument`,
   de l'âge du topic ; une TF absente est marquée `missing`, jamais supposée
   fraîche.
 - Aucune session de recherche n'est créée en P4.1.
+
+---
+
+# P4.2 - SMC Event Detection Engine (implémentation)
+
+## A. Audit initial
+
+- HEAD `59ca95e` (P4.1), `main`, arbre propre, `AUDIT_PHASE4.md` présent.
+- CI P4.1 : run `48261673093` **vert**, `unit-tests` C++ inclus. Le run
+  `48250875643` avait échoué sur `tst_edition_source_guard` (nom temporaire
+  `fincept_research_*.json`) ; corrigé via `AppPaths::temp_file()`.
+- Migrations utilisées : v067 (watchlist). v068 est la prochaine disponible.
+- `PythonRunner` : toujours **3 processus concurrents** maximum.
+- Contrats réellement publiés, vérifiés dans le code :
+  - `smc:mtf:<SYMBOL>` : `timeframes.<TF>` avec `last_event
+    {kind,direction,index,level,close,time,close_time}`, `zones.active_order_blocks`
+    / `active_fvgs` (`{kind,direction,low,high,created_index}`),
+    `events.displacements` (`index,timestamp,close_time,open,close,direction,body`),
+    `liquidity.swept_high/low`, `zone_interaction.<order_block|fvg>`
+    (`interaction,rejection,last_touch_index,distance,zone{low,high,direction}`),
+    `last_index`, `last_closed`, `stale`, `age_seconds`, `dropped_unclosed` ;
+  - `structure_events.level_breach` (`protected_level,direction,events[]` où
+    chaque entrée a `timeframe,close_price,close_time,kind
+    LEVEL_BREACH|STRUCTURE_CONTRADICTION,confirmed_structure`),
+    `structure_contradiction` (divergences `{timeframe,bias,kind,event_close,...}`),
+    `htf_invalidation` (`{timeframe,kind,reason}`) ;
+  - `smc:provisional:<SYMBOL>:<TF>` : items overlay `{kind,direction,index/start_index,
+    price/low/high,confirmed_index,provisional,layer}` ;
+  - `smc:analysis` et `smc:candle` existent mais ne portent pas l'ancre
+    `last_index`/`last_closed` nécessaire pour dater un événement sans le
+    deviner.
+
+## B. Choix C++ / Python (justifié)
+
+La **normalisation** est en Python (`ai_agents/monitor_events.py`) : elle
+manipule la sémantique SMC (confirmation, hiérarchie, provenance) et la
+convention du dépôt y place la logique métier. Elle est appelée **une seule
+fois par rafale** pour tous les instruments (`monitor-events --data -`), donc
+zéro processus par instrument, timeframe ou événement. Le **C++** garde le
+scheduling, DataHub, la persistance SQLite, les signaux Qt et l'UI
+(`MonitorCoordinator`, `MonitorEventStore`, `MonitorEventRepository`).
+
+## C. Contrat d'événement (`payload_version` 1)
+
+`event_id` (SHA-1 de la clé), `dedup_key`, `instrument`, `category`,
+`timeframe`, `event_type`, `direction`, `level` (nullable), `zone` (nullable),
+`event_time_utc`, `detected_at_utc`, `as_of_utc`, `source_topic`,
+`source_component`, `source_reference` (pointeur vers le payload d'origine),
+`confirmation_status` (`confirmed|provisional|unconfirmed|invalidated`),
+`candle_closed`, `data_quality`, `priority`, `payload_version`.
+
+`event_time_utc` est dérivé de l'ancre de la bougie
+(`last_closed - (last_index - index) × durée TF`), jamais de l'heure de
+réception. Pour la barre en formation, l'heure est `last_closed + durée TF`.
+Une information inconnue reste nulle.
+
+## D. Règles de confirmation
+
+- Bougie non clôturée → jamais confirmée.
+- Absence de marqueur de clôture → `unconfirmed` (l'absence n'est pas une preuve).
+- Donnée `stale` → `unconfirmed`, quel que soit le type.
+- `smc:provisional` → `provisional`, `candle_closed=false`.
+- Les événements MTF viennent de bougies clôturées (`drop_unclosed` du moteur),
+  d'où `candle_closed=true` avec provenance `mtf.py`.
+- Une promotion ultérieure ne crée pas un second événement (voir E).
+
+## E. Déduplication à trois niveaux
+
+1. **Message** : hash SHA-1 du payload par topic ; un republish identique est ignoré.
+2. **Événement** : `dedup_key = instrument|timeframe|type|direction|lieu|event_time`.
+   Le statut de confirmation est volontairement exclu : une détection
+   provisoire confirmée plus tard garde la même clé et est **promue**.
+3. **Persistant** : `monitor_event.dedup_key UNIQUE` + historique des statuts.
+   Une nouvelle occurrence à une autre bougie a une autre `event_time`, donc
+   une nouvelle clé.
+
+Un événement `invalidated` n'est jamais écrasé par un statut inférieur.
+La promotion ne réécrit ni la provenance, ni les horodatages, ni le payload
+d'origine.
+
+## F. Extraction
+
+- Structure : `BOS`, `CHOCH` depuis `last_event` (MTF, confirmés).
+- Zones : `ORDER_BLOCK_FORMED`, `FVG_FORMED` depuis les zones actives,
+  ancrées sur `created_index`.
+- Dynamique : `DISPLACEMENT` (ligne réelle avec timestamp),
+  `LIQUIDITY_SWEEP` (swept_high → bearish, swept_low → bullish).
+- Interaction zone : `ZONE_INTERACTION`, `ZONE_REJECTION` ancrés sur
+  `last_touch_index`.
+- Contrôle structurel : `LEVEL_BREACH`, `STRUCTURE_CONTRADICTION`,
+  `HTF_INVALIDATION` restent **trois types distincts**, avec des preuves et
+  des clés distinctes. Une cassure de niveau ne devient jamais une
+  invalidation HTF par fusion.
+
+## G. Priorité déterministe
+
+Base par type (HTF 100, contradiction 90, breach 70, CHoCH 65, BOS 60,
+rejet 50, interaction 40, OB/FVG 35, displacement 30, sweep 25) + bonus de
+timeframe (H4 +20 … M1 0) − 15 si provisoire − 20 si stale, borné 0..100.
+La priorité ne modifie jamais `confirmation_status`.
+
+## H. Persistance (migration v068)
+
+`monitor_event` (une ligne par événement, `dedup_key UNIQUE`, provenance,
+payload source, statut) et `monitor_event_history` (chaque transition de
+statut). Aucune migration existante modifiée. Le statut initial vaut
+`detected` dans l'historique.
+
+## I. Intégration MonitorCoordinator
+
+Abonnements : `smc:mtf:*`, `smc:provisional:*`, `mt5:symbols*`, erreurs
+`smc:*` et `mt5:symbols`. Les messages sont mis en cache par topic ; un
+payload identique est ignoré. Une rafale déclenche **un** appel Python batché
+(debounce 1,5 s) pour tous les instruments sales. Les erreurs d'un instrument
+sont isolées. Signaux exposés : `event_detected`, `event_confirmed`,
+`event_provisional`, `event_invalidated`, `event_duplicate_ignored`,
+`event_data_insufficient`, `event_error`. Aucun appel LLM, aucune recherche.
+
+## J. Tests
+
+Python :
+- `test_monitor_events.py` (9 tests) : payload MTF **réel** des fixtures,
+  ancre temporelle, événements de contrôle distincts, variantes du contrat réel
+  (FVG, displacement, rejet, sweep), stale non confirmé, provisoire jamais
+  confirmé, promotion au lieu de duplication, priorité, isolation d'erreur en batch.
+- `test_monitor_guard.py` (5 tests) : pas de LLM/ordre, pas de second bus,
+  un seul abonnement par topic, un seul appel `monitor-events` batché.
+- `test_mt5_batch.py` (2 tests) : une seule session MT5 pour N symboles.
+
+C++ (ajouté à `--selftest-monitor`) : round-trip JSON du contrat, insertion,
+doublon, promotion provisoire → confirmée, provenance conservée, historique,
+invalidation, restauration après réouverture du fichier SQLite.
+
+Résultat exact : **255 tests Python verts**. Le selftest C++ n'a **pas été
+exécuté** dans cette session (aucun build local, et aucun run CI lancé sur
+ordre explicite).
+
+## K. Limites
+
+- Non compilé/non exécuté localement : le C++ de P4.2 attend le prochain build.
+- Aucun test avec MT5 réel ; aucun appel LLM (par construction).
+- `smc:analysis` et `smc:candle` ne sont pas consommés : le MTF agrège déjà ces
+  données et porte l'ancre temporelle. Les consommer exigerait une seconde
+  corrélation d'ordre sans gain de sémantique.
+- Les zones actives exposées par le MTF sont limitées aux trois plus récentes
+  par timeframe (contrat existant) : un événement de zone plus ancien n'est
+  pas redétecté.
+- Un sweep qui persiste peut produire un événement par bougie clôturée ; la
+  déduplication inter-bougies viendra avec la qualification P4.3.

@@ -56,6 +56,7 @@ from overlay import build_overlay, provisional_overlay  # noqa: E402
 from performance import performance  # noqa: E402
 from replay import candle_from_dict, session_from_payload  # noqa: E402
 from research_team import parse_agent_json, plan_research, team_config  # noqa: E402
+from monitor_events import process_batch as process_monitor_events  # noqa: E402
 from research_workspace import ResearchWorkspace, default_path as workspace_default_path  # noqa: E402
 from risk import RiskLimits, check_limits, size_position  # noqa: E402
 from scanner import ScanFilters, scan  # noqa: E402
@@ -82,6 +83,7 @@ COMMANDS = {
     "research-plan": "prompts per research agent + team config, no model call",
     "research-validate": "validate one agent report against the context and run the deterministic Red Team",
     "research-evaluate": "context + raw agent answers -> validation, Red Team, DecisionReport (host contract)",
+    "monitor-events": "normalize SMC/MTF payloads into deduplicated monitor events (one batch per cycle)",
     "workspace": "research sessions: start, save, list, get, cancel, rerun",
     "kb-import": "persist journal entries in the FTS5 knowledge base",
     "kb-query": "ranked full-text search over the knowledge base",
@@ -413,6 +415,11 @@ def cmd_research_evaluate(args) -> dict:
             "reports": {agent: _report_diagnostic(entry) for agent, entry in reports.items()}}
 
 
+def cmd_monitor_events(args) -> dict:
+    """Batch of watched instruments -> normalized, deduplicated SMC events."""
+    return process_monitor_events(_read_payload(args.data))
+
+
 def _report_diagnostic(entry: dict) -> dict:
     """Validation result + why it failed, with a bounded raw excerpt.
 
@@ -664,6 +671,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--context", required=True, help="MarketContext JSON (@file)")
     p.add_argument("--reports", required=True, help="{agent: raw answer} JSON (@file)")
     p.set_defaults(func=cmd_research_evaluate)
+
+    p = sub.add_parser("monitor-events", help=COMMANDS["monitor-events"])
+    p.add_argument("--data", required=True,
+                   help="{instruments: [{symbol, category, mtf, provisional}]} JSON (- stdin, @file)")
+    p.set_defaults(func=cmd_monitor_events)
 
     p = sub.add_parser("workspace", help=COMMANDS["workspace"])
     p.add_argument("--action", required=True,

@@ -2,8 +2,12 @@
 
 #include "core/config/AppPaths.h"
 #include "monitor/MonitorCatalog.h"
+#include "monitor/MonitorEvent.h"
+#include "monitor/MonitorEventStore.h"
 #include "monitor/MonitorTypes.h"
 #include "monitor/MonitorWatchStore.h"
+
+#include <QJsonObject>
 
 #include <QFile>
 #include <QFileInfo>
@@ -189,13 +193,99 @@ void test_watch_store() {
     QFile::remove(path);
 }
 
+MonitorEvent make_event(const QString& status) {
+    MonitorEvent event;
+    event.eventId = QStringLiteral("evt-1");
+    event.dedupKey = QStringLiteral("V75|M15|BOS|bullish|100|2026-01-10T00:00:00Z");
+    event.instrument = QStringLiteral("V75");
+    event.category = QStringLiteral("synthetic");
+    event.timeframe = QStringLiteral("M15");
+    event.eventType = QStringLiteral("BOS");
+    event.direction = QStringLiteral("bullish");
+    event.level = 100.0;
+    event.eventTimeUtc = QStringLiteral("2026-01-10T00:00:00Z");
+    event.detectedAtUtc = QStringLiteral("2026-01-10T00:00:01Z");
+    event.asOfUtc = QStringLiteral("2026-01-10T00:00:00Z");
+    event.sourceTopic = QStringLiteral("datahub:smc:mtf:V75");
+    event.sourceComponent = QStringLiteral("mtf.py:last_event");
+    event.sourceReference = QStringLiteral("topic#/timeframes/M15/last_event");
+    event.confirmationStatus = status;
+    event.candleClosed = status == QStringLiteral("confirmed");
+    event.dataQuality = QJsonObject{{QStringLiteral("stale"), false}};
+    event.priority = 50;
+    event.payload = event.toJson();
+    return event;
+}
+
+void test_event_store() {
+    const MonitorEvent source = make_event(QStringLiteral("confirmed"));
+    const MonitorEvent round_trip = MonitorEvent::fromJson(source.toJson());
+    check("event JSON round-trip",
+          round_trip.dedupKey == source.dedupKey && round_trip.level == 100.0 &&
+              round_trip.confirmationStatus == source.confirmationStatus);
+
+    const QString path = AppPaths::temp_file(
+        QStringLiteral("monitor-events-selftest-%1.db").arg(unique_suffix()));
+    const QString connection = QStringLiteral("monitor-events-selftest-%1").arg(unique_suffix());
+    QString event_id;
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        db.setDatabaseName(path);
+        const bool opened = db.open();
+        check("event sqlite opens", opened, db.lastError().text());
+        if (opened) {
+            check("event schema applies", MonitorEventStore::ensure_schema(db).is_ok());
+            MonitorEventStore store(db);
+            const MonitorEvent provisional = make_event(QStringLiteral("provisional"));
+            event_id = provisional.eventId;
+            const auto first = store.record(provisional);
+            check("event inserted",
+                  first.is_ok() && first.value().outcome == EventRecordOutcome::Inserted);
+            const auto again = store.record(provisional);
+            check("same event is a duplicate",
+                  again.is_ok() && again.value().outcome == EventRecordOutcome::Duplicate);
+            const auto promoted = store.record(make_event(QStringLiteral("confirmed")));
+            check("provisional promoted",
+                  promoted.is_ok() &&
+                      promoted.value().outcome == EventRecordOutcome::StatusUpdated &&
+                      promoted.value().event.confirmationStatus == QStringLiteral("confirmed"));
+            check("provenance kept on promotion",
+                  promoted.value().event.sourceReference == provisional.sourceReference);
+            check("history has two rows", store.history_count(event_id).value() == 2);
+            const auto lower = store.record(make_event(QStringLiteral("provisional")));
+            check("lower status ignored",
+                  lower.is_ok() && lower.value().outcome == EventRecordOutcome::Duplicate);
+            const auto invalid = store.record(make_event(QStringLiteral("invalidated")));
+            check("invalidation recorded",
+                  invalid.is_ok() &&
+                      invalid.value().outcome == EventRecordOutcome::StatusUpdated);
+            check("one event row", store.recent(10).value().size() == 1);
+        }
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(connection);
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        db.setDatabaseName(path);
+        if (db.open()) {
+            MonitorEventStore store(db);
+            check("events restored after reopen", store.recent(10).value().size() == 1);
+            check("history restored", store.history_count(event_id).value() == 3);
+        }
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(connection);
+    QFile::remove(path);
+}
+
 } // namespace
 
 int run_monitor_selftest() {
     failures = 0;
-    std::printf("== monitor self-test (P4.1) ==\n");
+    std::printf("== monitor self-test (P4.1/P4.2) ==\n");
     test_pure_helpers();
     test_watch_store();
+    test_event_store();
     std::printf("%d monitor check(s) failed\n", failures);
     return failures == 0 ? 0 : 1;
 }

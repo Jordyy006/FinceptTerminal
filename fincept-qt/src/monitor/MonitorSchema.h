@@ -21,4 +21,49 @@ inline constexpr const char* kMonitorWatchSchema[] = {
 inline constexpr int kMonitorWatchSchemaCount =
     static_cast<int>(sizeof(kMonitorWatchSchema) / sizeof(kMonitorWatchSchema[0]));
 
+// P4.2: normalized events, their identity and their status history.
+// monitor_event.dedup_key is UNIQUE: the persistent level of deduplication.
+inline constexpr const char* kMonitorEventSchema[] = {
+    "CREATE TABLE IF NOT EXISTS monitor_event ("
+    " id TEXT PRIMARY KEY,"
+    " dedup_key TEXT NOT NULL UNIQUE,"
+    " symbol TEXT NOT NULL,"
+    " category TEXT NOT NULL DEFAULT '',"
+    " timeframe TEXT NOT NULL DEFAULT '',"
+    " event_type TEXT NOT NULL,"
+    " direction TEXT NOT NULL DEFAULT '',"
+    " level REAL,"
+    " zone_low REAL,"
+    " zone_high REAL,"
+    " event_time TEXT,"
+    " detected_at TEXT,"
+    " as_of TEXT,"
+    " source_topic TEXT,"
+    " source_component TEXT,"
+    " source_reference TEXT,"
+    " confirmation_status TEXT NOT NULL,"
+    " candle_closed INTEGER NOT NULL DEFAULT 0,"
+    " data_quality TEXT,"
+    " priority INTEGER NOT NULL DEFAULT 0,"
+    " payload_version INTEGER NOT NULL DEFAULT 1,"
+    " payload TEXT,"
+    " created_at TEXT NOT NULL DEFAULT '',"
+    " updated_at TEXT NOT NULL DEFAULT ''"
+    ")",
+    "CREATE INDEX IF NOT EXISTS idx_monitor_event_symbol ON monitor_event(symbol, event_time)",
+    "CREATE INDEX IF NOT EXISTS idx_monitor_event_status ON monitor_event(confirmation_status)",
+    "CREATE TABLE IF NOT EXISTS monitor_event_history ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " event_id TEXT NOT NULL,"
+    " from_status TEXT,"
+    " to_status TEXT NOT NULL,"
+    " at TEXT NOT NULL,"
+    " detail TEXT"
+    ")",
+    "CREATE INDEX IF NOT EXISTS idx_monitor_event_history ON monitor_event_history(event_id, id)",
+};
+
+inline constexpr int kMonitorEventSchemaCount =
+    static_cast<int>(sizeof(kMonitorEventSchema) / sizeof(kMonitorEventSchema[0]));
+
 } // namespace fincept::monitor

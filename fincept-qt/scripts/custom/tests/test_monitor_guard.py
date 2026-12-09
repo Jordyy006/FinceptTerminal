@@ -33,9 +33,16 @@ def test_no_second_datahub_or_mt5_producer():
 
 def test_each_datahub_subscription_is_declared_once():
     text = (MONITOR / "MonitorCoordinator.cpp").read_text(encoding="utf-8")
-    for pattern in ("smc:mtf:*", "mt5:symbols*", "smc:*"):
+    for pattern in ("smc:mtf:*", "smc:provisional:*", "mt5:symbols*", "smc:*"):
         assert text.count(f'QStringLiteral("{pattern}")') == 1, pattern
     assert text.count('subscribe_errors(this, QStringLiteral("mt5:symbols")') == 1
+
+
+def test_events_are_normalized_in_one_batched_call():
+    text = (MONITOR / "MonitorCoordinator.cpp").read_text(encoding="utf-8")
+    # One CLI call for the whole dirty set - never inside the per-symbol loop.
+    assert text.count('"monitor-events", "--data", "-"') == 1
+    assert text.count("flush_events") >= 2
 
 
 if __name__ == "__main__":

@@ -1381,6 +1381,7 @@ int main(int argc, char* argv[]) {
     fincept::register_migration_v065(); // Derivatives position book + saved strategies
     fincept::register_migration_v066(); // Notes board (v065 is the Derivatives position book)
     fincept::register_migration_v067(); // Autonomous market monitoring watchlist
+    fincept::register_migration_v068(); // Normalized SMC monitor events
 
     // ── Open the main database ────────────────────────────────────────────────
     // The terminal never runs without its database. Every failure ends in a

@@ -1102,6 +1102,9 @@ set(STORAGE_SOURCES
     # Autonomous market monitoring watchlist (P4.1).
     src/storage/sqlite/migrations/v067_market_monitoring.cpp
     src/storage/repositories/MonitorWatchRepository.cpp
+    # Normalized SMC monitor events and their status history (P4.2).
+    src/storage/sqlite/migrations/v068_monitor_events.cpp
+    src/storage/repositories/MonitorEventRepository.cpp
     # Symbol system WP2: the local instrument index (repository, bundled seed, async service).
     src/storage/repositories/SymbolMasterRepository.cpp
     src/services/instruments/SymbolSeed.cpp
@@ -1369,6 +1372,8 @@ set(MONITOR_SOURCES
     src/monitor/MonitorTypes.cpp
     src/monitor/MonitorCatalog.cpp
     src/monitor/MonitorWatchStore.cpp
+    src/monitor/MonitorEvent.cpp
+    src/monitor/MonitorEventStore.cpp
     src/monitor/MonitorCoordinator.cpp
     src/monitor/MonitorSelftest.cpp
 )
@@ -3783,12 +3788,16 @@ set_source_files_properties(
 set_source_files_properties(
     src/storage/sqlite/migrations/v066_notes_board.cpp
     src/storage/repositories/NoteBoardRepository.cpp
-    # P4.1 monitoring: file-scope helpers (mon_, v067) stay out of unity batches.
+    # P4.1/P4.2 monitoring: file-scope helpers (mon_, v067, v068) stay out of unity batches.
     src/storage/sqlite/migrations/v067_market_monitoring.cpp
+    src/storage/sqlite/migrations/v068_monitor_events.cpp
     src/storage/repositories/MonitorWatchRepository.cpp
+    src/storage/repositories/MonitorEventRepository.cpp
     src/monitor/MonitorTypes.cpp
     src/monitor/MonitorCatalog.cpp
     src/monitor/MonitorWatchStore.cpp
+    src/monitor/MonitorEvent.cpp
+    src/monitor/MonitorEventStore.cpp
     src/monitor/MonitorCoordinator.cpp
     src/monitor/MonitorSelftest.cpp
     src/ui/widgets/ScreenCommandBar.cpp

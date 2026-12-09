@@ -13,12 +13,16 @@
 // P4.3.
 
 #include "monitor/MonitorCatalog.h"
+#include "monitor/MonitorEvent.h"
 #include "monitor/MonitorTypes.h"
 #include "storage/repositories/MonitorWatchRepository.h"
 
+#include <QByteArray>
 #include <QHash>
 #include <QObject>
 #include <QStringList>
+#include <QVariantList>
+#include <QVariantMap>
 
 #include <functional>
 
@@ -73,6 +77,14 @@ class MonitorCoordinator : public QObject {
     void watchlist_changed();
     void catalog_changed(int count);
     void error_occurred(const QString& message);
+    // P4.2 - events only, no research is triggered here (P4.3).
+    void event_detected(const fincept::monitor::MonitorEvent& event);
+    void event_confirmed(const fincept::monitor::MonitorEvent& event);
+    void event_provisional(const fincept::monitor::MonitorEvent& event);
+    void event_invalidated(const fincept::monitor::MonitorEvent& event);
+    void event_duplicate_ignored(const QString& dedupKey);
+    void event_data_insufficient(const QString& symbol, const QString& detail);
+    void event_error(const QString& symbol, const QString& error);
 
   private:
     MonitorCoordinator();
@@ -84,7 +96,11 @@ class MonitorCoordinator : public QObject {
     void release_topics();
     void on_symbols(const QVariant& value);
     void on_mtf(const QString& topic, const QVariant& value);
+    void on_provisional(const QString& topic, const QVariant& value);
     void on_topic_error(const QString& topic, const QString& error);
+    void schedule_event_flush();
+    void flush_events();
+    void apply_event(const MonitorEvent& event);
     void request_refresh();
     void evaluate_health();
     int stale_after_for(const MonitorInstrument& instrument) const;
@@ -98,7 +114,17 @@ class MonitorCoordinator : public QObject {
     QTimer* refresh_timer_ = nullptr;
     QTimer* health_timer_ = nullptr;
     QTimer* catalog_timer_ = nullptr;
+    QTimer* events_timer_ = nullptr;
     bool started_ = false;
+
+    // P4.2 event extraction: one batched Python call per burst, never per
+    // instrument/timeframe/event.
+    QHash<QString, QVariantMap> latest_mtf_;          // symbol -> smc:mtf payload
+    QHash<QString, QVariantList> pending_provisional_; // "symbol|TF" -> overlay items
+    QHash<QString, QByteArray> last_message_hash_;      // topic -> payload hash
+    QSet<QString> dirty_symbols_;
+    bool events_in_flight_ = false;
+    bool shutting_down_ = false;
 };
 
 } // namespace fincept::monitor
