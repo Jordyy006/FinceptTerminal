@@ -84,13 +84,16 @@ ResearchJob map_job(QSqlQuery& query, bool created) {
     job.promptTokens = query.value(9).toInt();
     job.completionTokens = query.value(10).toInt();
     job.error = query.value(11).toString();
+    job.createdAt = query.value(12).toString();
+    job.startedAt = query.value(13).toString();
+    job.completedAt = query.value(14).toString();
     job.created = created;
     return job;
 }
 
 constexpr const char* kJobColumns =
     "id, qualification_id, trigger_key, profile, agents, state, session_id, provider, "
-    "model, prompt_tokens, completion_tokens, error";
+    "model, prompt_tokens, completion_tokens, error, created_at, started_at, completed_at";
 
 } // namespace
 
@@ -441,6 +444,55 @@ Result<QJsonObject> MonitorQualificationStore::usage_for(const QString& symbol) 
     if (!lastPolicies.isEmpty())
         usage.insert(QStringLiteral("last_policy_at"), lastPolicies);
     return Result<QJsonObject>::ok(usage);
+}
+
+Result<QJsonObject> MonitorQualificationStore::budget_summary(const QString& day) const {
+    QSqlQuery total_query(db_);
+    total_query.prepare(QStringLiteral(
+        "SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) "
+        "FROM monitor_budget_ledger WHERE day = ?"));
+    total_query.addBindValue(day);
+    if (!total_query.exec() || !total_query.next())
+        return Result<QJsonObject>::err(query_error("budget total", total_query));
+
+    QJsonArray by_instrument;
+    QSqlQuery instrument_query(db_);
+    instrument_query.prepare(QStringLiteral(
+        "SELECT symbol, SUM(prompt_tokens), SUM(completion_tokens) "
+        "FROM monitor_budget_ledger WHERE day = ? GROUP BY symbol ORDER BY 3 DESC LIMIT 50"));
+    instrument_query.addBindValue(day);
+    if (instrument_query.exec()) {
+        while (instrument_query.next()) {
+            by_instrument.append(QJsonObject{
+                {QStringLiteral("symbol"), instrument_query.value(0).toString()},
+                {QStringLiteral("prompt_tokens"), instrument_query.value(1).toInt()},
+                {QStringLiteral("completion_tokens"), instrument_query.value(2).toInt()}});
+        }
+    }
+
+    QJsonArray by_job;
+    QSqlQuery job_query(db_);
+    job_query.prepare(QStringLiteral(
+        "SELECT job_id, qualification_id, symbol, SUM(prompt_tokens), SUM(completion_tokens) "
+        "FROM monitor_budget_ledger WHERE day = ? GROUP BY job_id ORDER BY 5 DESC LIMIT 50"));
+    job_query.addBindValue(day);
+    if (job_query.exec()) {
+        while (job_query.next()) {
+            by_job.append(QJsonObject{
+                {QStringLiteral("job_id"), job_query.value(0).toString()},
+                {QStringLiteral("qualification_id"), job_query.value(1).toString()},
+                {QStringLiteral("symbol"), job_query.value(2).toString()},
+                {QStringLiteral("prompt_tokens"), job_query.value(3).toInt()},
+                {QStringLiteral("completion_tokens"), job_query.value(4).toInt()}});
+        }
+    }
+
+    QJsonObject summary;
+    summary.insert(QStringLiteral("day"), day);
+    summary.insert(QStringLiteral("total_tokens"), total_query.value(0).toInt());
+    summary.insert(QStringLiteral("by_instrument"), by_instrument);
+    summary.insert(QStringLiteral("by_job"), by_job);
+    return Result<QJsonObject>::ok(summary);
 }
 
 } // namespace fincept::monitor

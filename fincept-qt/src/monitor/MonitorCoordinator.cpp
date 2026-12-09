@@ -476,6 +476,10 @@ int MonitorCoordinator::stale_after_for(const MonitorInstrument& instrument) con
     return shortest;
 }
 
+QVariantMap MonitorCoordinator::marketSnapshot(const QString& symbol) const {
+    return latest_mtf_.value(symbol);
+}
+
 void MonitorCoordinator::evaluate_health() {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     for (auto it = watches_.begin(); it != watches_.end(); ++it) {

@@ -45,6 +45,7 @@
 #include "monitor/MonitorCoordinator.h"
 #include "monitor/MonitorQualificationService.h"
 #include "monitor/MonitorSelftest.h"
+#include "screens/monitor/MonitorViewData.h"
 #include "mcp/ProviderToolFormatSelfTest.h"
 #include "mcp/ToolSelfTest.h"
 #include "mcp/core/CoreToolsSelfTest.h"
@@ -1928,6 +1929,7 @@ int main(int argc, char* argv[]) {
         {"--selftest-portfolio-replication", &fincept::trading::replication::run_portfolio_replication_selftest},
         {"--selftest-arena", &fincept::arena::run_arena_selftest},
         {"--selftest-monitor", &fincept::monitor::run_monitor_selftest},
+        {"--selftest-monitor-view", &fincept::screens::run_monitor_view_selftest},
     };
 
     for (int i = 1; i < argc; ++i) {

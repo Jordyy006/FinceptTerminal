@@ -10,6 +10,8 @@
 // No financial logic here: SMC verdicts, agent prompts, validation, Red Team
 // and the final decision all come from the Python engines.
 
+#include "screens/common/ISectionLinked.h"
+
 #include <QHash>
 #include <QJsonObject>
 #include <QStringList>
@@ -33,10 +35,14 @@ class ResearchSessionRunner;
 
 namespace fincept::screens {
 
-class AiResearchScreen : public QWidget {
+class AiResearchScreen : public QWidget, public ISectionLinked {
     Q_OBJECT
   public:
     explicit AiResearchScreen(QWidget* parent = nullptr);
+
+    /// Deep link used by the monitoring dashboard:
+    ///   {"screen_id": "ai_research", "section": "session", "focus": <id>}
+    bool open_section(const QString& section, const QString& focus) override;
 
   private:
     void build_ui();
@@ -55,6 +61,7 @@ class AiResearchScreen : public QWidget {
 
     void load_history();
     void open_session(QListWidgetItem* item);
+    void open_session_id(const QString& id);
 
     void diagnostic(const QString& name, bool ok, const QString& detail = {});
     void call_python(const QString& stage, const QString& script, const QStringList& args,

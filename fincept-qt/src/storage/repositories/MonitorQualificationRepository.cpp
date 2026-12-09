@@ -54,4 +54,8 @@ Result<QJsonObject> MonitorQualificationRepository::usage_for(const QString& sym
     return monitor::MonitorQualificationStore(db().connection()).usage_for(symbol);
 }
 
+Result<QJsonObject> MonitorQualificationRepository::budget_summary(const QString& day) const {
+    return monitor::MonitorQualificationStore(db().connection()).budget_summary(day);
+}
+
 } // namespace fincept

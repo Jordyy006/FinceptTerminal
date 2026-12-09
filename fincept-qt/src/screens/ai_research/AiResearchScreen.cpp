@@ -406,8 +406,23 @@ void AiResearchScreen::load_history() {
                 nullptr);
 }
 
+bool AiResearchScreen::open_section(const QString& section, const QString& focus) {
+    if (section == QStringLiteral("session")) {
+        open_session_id(focus);
+        return true;
+    }
+    if (section == QStringLiteral("history")) {
+        history_->setFocus();
+        return true;
+    }
+    return false;
+}
+
 void AiResearchScreen::open_session(QListWidgetItem* item) {
-    const QString id = item->data(Qt::UserRole).toString();
+    open_session_id(item->data(Qt::UserRole).toString());
+}
+
+void AiResearchScreen::open_session_id(const QString& id) {
     call_python(QStringLiteral("workspace_get"), kResearchAnalyst,
                 {"workspace", "--action", "get", "--session", id}, {},
                 [this](const QJsonObject& session) {

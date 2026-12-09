@@ -28,6 +28,7 @@ class MonitorQualificationRepository : public BaseRepository<monitor::MonitorIns
                                const QString& qualificationId, const QString& jobId,
                                int promptTokens, int completionTokens) const;
     Result<QJsonObject> usage_for(const QString& symbol) const;
+    Result<QJsonObject> budget_summary(const QString& day) const;
 
   private:
     MonitorQualificationRepository() = default;

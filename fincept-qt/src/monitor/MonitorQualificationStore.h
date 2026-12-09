@@ -24,6 +24,9 @@ struct ResearchJob {
     int promptTokens = -1;
     int completionTokens = -1;
     QString error;
+    QString createdAt;
+    QString startedAt;
+    QString completedAt;
     bool created = false;
 };
 
@@ -52,6 +55,8 @@ class MonitorQualificationStore {
                                int promptTokens, int completionTokens);
     /// Usage fields expected by monitor_qualification.policy_decision(usage=...).
     Result<QJsonObject> usage_for(const QString& symbol) const;
+    /// Aggregate of the ledger for `day`: total, per instrument and per job.
+    Result<QJsonObject> budget_summary(const QString& day) const;
 
   private:
     QSqlDatabase db_;

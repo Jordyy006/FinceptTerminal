@@ -5,6 +5,7 @@ import sys
 from _harness import ROOT, run
 
 MONITOR = ROOT.parent.parent / "src" / "monitor"
+DASHBOARD = ROOT.parent.parent / "src" / "screens" / "monitor"
 
 
 def _sources():
@@ -55,6 +56,22 @@ def test_events_are_normalized_in_one_batched_call():
     # One CLI call for the whole dirty set - never inside the per-symbol loop.
     assert text.count('"monitor-events", "--data", "-"') == 1
     assert text.count("flush_events") >= 2
+
+
+def test_dashboard_has_no_llm_order_or_research_db_path():
+    sources = list(DASHBOARD.glob("*.cpp"))
+    assert sources, "monitor dashboard sources missing"
+    for path in sources:
+        text = path.read_text(encoding="utf-8")
+        for token in ("LlmService", "chat_streaming", "order_send", "order_check",
+                      "OrderRiskGate", "research.db"):
+            assert token not in text, f"{path.name} must not reference {token}"
+
+
+def test_dashboard_is_registered_once():
+    text = (ROOT.parent.parent / "src" / "app" / "WindowFrame_Setup.cpp").read_text(
+        encoding="utf-8")
+    assert text.count('register_factory("monitor"') == 1
 
 
 if __name__ == "__main__":

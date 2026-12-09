@@ -103,6 +103,7 @@ InstrumentHealth evaluate_instrument_health(const MonitorInstrument& instrument,
                                             const QStringList& missingTimeframes,
                                             const QString& lastError) {
     InstrumentHealth health;
+    health.symbol = instrument.symbol;
     health.catalogKnown = catalogKnown && catalogHas;
     health.lastDataMs = lastDataMs;
     health.lastError = lastError;

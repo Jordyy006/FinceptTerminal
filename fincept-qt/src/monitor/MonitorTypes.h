@@ -37,6 +37,7 @@ struct MonitorInstrument {
 /// Last measured state of one instrument. Never contains a guess: unknown
 /// metadata stays empty / zero.
 struct InstrumentHealth {
+    QString symbol;
     InstrumentState state = InstrumentState::Disabled;
     QString detail;
     bool catalogKnown = false;

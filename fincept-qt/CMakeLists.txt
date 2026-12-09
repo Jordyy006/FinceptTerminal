@@ -1381,6 +1381,9 @@ set(MONITOR_SOURCES
     src/monitor/MonitorQualificationStore.cpp
     src/monitor/MonitorQualificationService.cpp
     src/monitor/MonitorSelftest.cpp
+    # P4.4 dashboard (view only: no business loop in the widget).
+    src/screens/monitor/MonitorViewData.cpp
+    src/screens/monitor/MonitorScreen.cpp
 )
 
 # Services
@@ -3809,6 +3812,8 @@ set_source_files_properties(
     src/monitor/MonitorQualificationStore.cpp
     src/monitor/MonitorQualificationService.cpp
     src/monitor/MonitorSelftest.cpp
+    src/screens/monitor/MonitorViewData.cpp
+    src/screens/monitor/MonitorScreen.cpp
     # File-scope helpers (short_id, output_budget_for, has_json_object).
     src/services/agents/ResearchSessionRunner.cpp
     src/ui/widgets/ScreenCommandBar.cpp

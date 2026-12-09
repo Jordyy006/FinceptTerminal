@@ -66,6 +66,12 @@ class MonitorCoordinator : public QObject {
     bool catalogAvailable() const { return !catalog_.empty(); }
     int catalogCount() const { return catalog_.count(); }
     QString catalogAsOf() const { return catalog_.asOf(); }
+    QStringList catalogSymbols() const { return catalog_.symbols(); }
+    QString catalogCategory(const QString& symbol) const { return catalog_.category(symbol); }
+
+    /// Latest `smc:mtf` payload cached for `symbol` (empty when none). The
+    /// dashboard reads it; it never recomputes SMC.
+    QVariantMap marketSnapshot(const QString& symbol) const;
 
     /// P4.1 never triggers a model call; the hook exists for P4.3.
     bool research_enabled() const { return false; }

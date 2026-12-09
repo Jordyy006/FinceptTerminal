@@ -1204,3 +1204,133 @@ exécuté** : consigne explicite, aucun outil de build local. CI **non lancée**
 P4.3 est commité localement sur `main`, **non poussé** : aucun workflow
 distant n'est déclenché par ce commit. Il s'ajoute aux deux commits locaux
 antérieurs.
+
+---
+
+# P4.4 - Autonomous Monitoring Dashboard (implémentation)
+
+## A. Audit initial
+
+- HEAD `a7a4961`, `main`, arbre propre, trois commits locaux non poussés.
+- `AUDIT_PHASE4.md` présent.
+- Contrats UI réellement disponibles : signaux de `MonitorCoordinator`
+  (`state_changed`, `instrument_health_changed`, `watchlist_changed`,
+  `catalog_changed`, `error_occurred`, `event_*`) et de
+  `MonitorQualificationService` (`qualification_updated`,
+  `research_job_changed`, `cycle_finished`, `error_occurred`).
+- Repositories : `MonitorWatchRepository`, `MonitorEventRepository`,
+  `MonitorQualificationRepository` (qualifications, jobs, usage, budget).
+- `InstrumentHealth` ne portait pas le symbole : ajouté pour permettre la
+  jointure health ↔ watchlist sans heuristique.
+- Navigation entre écrans : `EventBus::publish("nav.switch_screen", ...)`,
+  détail géré par `WindowFrame`, avec deep link générique
+  `ISectionLinked::open_section(section, focus)`.
+- Composants UI réutilisables : `ScreenCommandBar`, `ScreenStatusBar`,
+  `KpiStrip`/`StatTile`, `StatusBadge`, conventions de tableaux de `SmcLabScreen`.
+
+## B. Architecture de l'écran
+
+`MonitorScreen` est une **vue** : elle n'exécute aucune boucle de détection,
+de qualification ou de recherche. Elle observe les services et les
+repositories, et leur envoie des commandes (`start/pause/resume/stop`,
+watchlist, politique). La fermer n'arrête rien : `MonitorCoordinator` et
+`MonitorQualificationService` appartiennent à l'application.
+
+```
+MonitorCoordinator ──signaux──┐
+MonitorQualificationService ──┤──► MonitorScreen (4 zones) ──► commandes
+repositories SQLite ──────────┘
+```
+
+## C. Zones livrées
+
+1. **Vue globale** : `ScreenCommandBar` (START / PAUSE / RESUME / STOP /
+   POLICY) + `KpiStrip` (état du service, instruments, connectés, stale,
+   événements récents, qualifications validées, recherches, tokens du jour).
+2. **Watchlist** : table multi-instruments (catégorie, monitoring, connexion,
+   fraîcheur, biais H4/H1/M15/M5/M1, dernier événement, qualification,
+   recherche, décision). Recherche, filtres catégorie/état, ajout depuis
+   `mt5:symbols`, retrait, activation/désactivation. Une information absente
+   affiche `MISSING` - jamais `neutral`.
+3. **Flux et qualification** : onglet Events (heure, détection, instrument,
+   TF, type, direction, niveau/zone, priorité, confirmation, qualité,
+   qualification) avec filtres type/confirmation ; onglet Qualifications
+   (table + détail JSON et nombre de transitions).
+4. **Détail / recherche / budget / réglages** : panneau de détail instrument
+   (contexte MTF, santé, qualification), jobs de recherche (profil, agents,
+   statut, dates, durée, session, tokens), ledger agrégé par instrument et
+   par job, et politique persistée dans `SettingsRepository`.
+
+Double-clic sur un job : `nav.switch_screen {screen_id: ai_research,
+section: session, focus: <session_id>}` ; `AiResearchScreen` implémente
+désormais `ISectionLinked` pour ouvrir la session exacte dans l'historique
+existant (pas de seconde interface de rapports).
+
+## D. Trois niveaux distingués
+
+- **Marché surveillé** : colonnes connexion/fraîcheur et biais par timeframe,
+  lus du snapshot MTF en cache.
+- **Situation qualifiée** : état de qualification, verdict MTF/Validator,
+  blockers et prochaine condition.
+- **Recherche IA terminée** : état réel du job et session associée ; une
+  qualification VALIDATED n'est jamais présentée comme une décision de
+  trading.
+
+## E. Fichiers
+
+**Créés**
+```
+fincept-qt/src/screens/monitor/MonitorScreen.h/.cpp
+fincept-qt/src/screens/monitor/MonitorViewData.h/.cpp
+```
+**Modifiés**
+```
+src/monitor/MonitorTypes.h/.cpp          (symbole dans InstrumentHealth)
+src/monitor/MonitorCoordinator.h/.cpp    (marketSnapshot, catalogSymbols)
+src/monitor/MonitorQualificationStore.h/.cpp + repository (budget_summary)
+src/services/agents/ResearchSessionRunner.h/.cpp (usage_reported)
+src/screens/ai_research/AiResearchScreen.h/.cpp  (ISectionLinked)
+src/app/WindowFrame_Setup.cpp            (register_factory "monitor")
+src/app/main.cpp                        (--selftest-monitor-view)
+fincept-qt/CMakeLists.txt                (sources + unity exclusions)
+scripts/custom/tests/test_monitor_guard.py (garde-fou du Dashboard)
+AUDIT_PHASE4.md
+```
+
+## F. Tests
+
+- Python : `test_monitor_guard.py` étendu (Dashboard sans LLM/ordre/`research.db`,
+  enregistrement unique de l'écran). **289 tests verts** sur 20 suites.
+- C++ : `MonitorViewData::run_monitor_view_selftest()` couvre résumé, libellés
+  explicites (`MISSING`, `NOT_RUN`, `UNKNOWN`), `NOT REPORTED` pour les valeurs
+  négatives et durée inconnue. Il est enregistré comme
+  `--selftest-monitor-view` mais **non compilé et non exécuté** dans cette
+  session (consigne : pas de build, pas de CI).
+
+## G. Performances
+
+- Aucun abonnement DataHub dans l'écran : pas de processus Python pour
+  afficher un instrument.
+- Rafraîchissement par timer de 10 s et par signaux des services ; chaque
+  table possède une signature de contenu et n'est reconstruite que si elle
+  change.
+- Tables bornées (200 événements, 100 qualifications, 100 jobs) et requêtes
+  SQL agrégées pour le budget, pas de boucle par instrument.
+
+## H. Limites restantes
+
+- C++ non compilé : la confirmation viendra en P4.6/CI.
+- Aucun MT5 réel, aucun LLM réel, aucun run CI.
+- Les tokens de raisonnement/visibles, le provider et le modèle des jobs sont
+  `NOT REPORTED` par le ledger : l'écran l'affiche explicitement au lieu de
+  fabriquer une valeur.
+- La qualification fusionne tous les événements d'un instrument par situation ;
+  la surveillance de deux setups opposés simultanés reste à améliorer (notée
+  pour P4.3/P4.4).
+- Le Dashboard ne dessine pas encore de graphiques de marché : les données
+  affichées sont celles des snapshots/qualifications réels.
+
+## I. Commit local
+
+`feat(p4.4): autonomous monitoring dashboard` sur `main`, **non poussé**.
+Aucun run CI déclenché, aucune compilation lancée.

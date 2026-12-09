@@ -72,6 +72,7 @@
 #include "screens/report_builder/ReportBuilderScreen.h"
 #include "screens/screener/ScreenerScreen.h"
 #include "screens/settings/SettingsScreen.h"
+#include "screens/monitor/MonitorScreen.h"
 #include "screens/smc/SmcLabScreen.h"
 #include "screens/support/SupportScreen.h"
 #include "screens/surface_analytics/SurfaceAnalyticsScreen.h"
@@ -255,6 +256,7 @@ void WindowFrame::setup_dock_screens() {
     dock_router_->register_factory("portfolio", [](QWidget* parent) { return new screens::PortfolioScreen(parent); });
     dock_router_->register_factory("ai_chat", [](QWidget* parent) { return new screens::AiChatScreen(parent); });
     dock_router_->register_factory("backtesting", [](QWidget* parent) { return new screens::BacktestingScreen(parent); });
+    dock_router_->register_factory("monitor", [](QWidget* parent) { return new screens::MonitorScreen(parent); });
     dock_router_->register_factory("smc_lab", [](QWidget* parent) { return new screens::SmcLabScreen(parent); });
     dock_router_->register_factory("ai_research", [](QWidget* parent) { return new screens::AiResearchScreen(parent); });
     dock_router_->register_factory("algo_trading", [](QWidget* parent) { return new screens::AlgoTradingScreen(parent); });
