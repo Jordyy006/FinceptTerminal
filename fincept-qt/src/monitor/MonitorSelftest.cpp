@@ -312,7 +312,9 @@ void test_event_store() {
         db.setDatabaseName(path);
         if (db.open()) {
             MonitorEventStore store(db);
-            check("events restored after reopen", store.recent(10).value().size() == 2);
+            // The rollback test now lives in its own database: this one holds
+            // the single event promoted through its whole history.
+            check("events restored after reopen", store.recent(10).value().size() == 1);
             check("history restored", store.history_count(event_id).value() == 3);
             check("flag restored after reopen",
                   store.flags().value().value(QStringLiteral("V75|M15|swept_high")));
