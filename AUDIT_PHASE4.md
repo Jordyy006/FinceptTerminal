@@ -1,0 +1,716 @@
+# AUDIT_PHASE4.md
+
+## P4.0 - Autonomous Market Monitoring : audit d'architecture et conception
+
+> Statut : **conception uniquement**. Aucun code fonctionnel, aucun test supprimé,
+> aucun run CI lancé pour ce document. Les moteurs SMC, MTF et Validator ne sont
+> pas modifiés. Aucun ordre de trading n'est possible depuis la surveillance.
+>
+> Prémisse acceptée par le porteur du projet : la Phase 3 est close au titre du
+> critère de recette déjà accepté (recherche multi-agents complète, budget
+> observable, validation et persistance testées avec un modèle OpenRouter
+> alternatif). La recette DeepSeek V4.1 Flash n'est pas exigée pour P4.0.
+
+---
+
+## 1. Audit de l'architecture actuelle
+
+### 1.1 HEAD et CI
+
+| Élément | Valeur constatée |
+|---|---|
+| Branche | `main` |
+| HEAD | `3b2297c` - `fix(research): skip inapplicable agents, surface unverified levels, keep request_id` |
+| Arbre de travail | propre |
+| CI du HEAD | run `48250890841`, dispatché, en cours au moment de l'audit |
+| Dernier run vert connu | `48123109953` sur `e7a5731` (Windows x64) |
+
+Le dépôt local est `C:\Users\Jordy\Documents\Production_Claude\FinceptTerminal`.
+Toutes les affirmations ci-dessous viennent du code lu dans ce dépôt, pas des
+notes de projet.
+
+### 1.2 Découpage C++ réel (`fincept-qt/src`)
+
+| Zone | Fichiers | Rôle constaté |
+|---|---:|---|
+| `app` | 32 | `main.cpp`, `WindowFrame*`, `DockScreenRouter*`, `TerminalShell`, enregistrement des écrans |
+| `core` | 153 | socle (process, logging, result, threads, settings, privacy) |
+| `datahub` | 8 | pub/sub interne, `DataHub`, `Producer`, `TopicPolicy`, `Mt5Producer` |
+| `python` | 8 | `PythonRunner`, `PythonSetupManager`, `PythonWorker` |
+| `services` | 685 | services applicatifs (LLM, agents, marchés, notifications, ...) |
+| `screens` | 1264 | écrans Qt, dont `ai_research/AiResearchScreen` et `smc/SmcLabScreen` |
+| `storage` | 175 | SQLite, `BaseRepository`, une trentaine de repositories, migrations `v001`..`v066` |
+| `trading` | 214 | couche trading (Risk Manager, ordres, paper) - **jamais utilisée par les agents** |
+| `algo_engine` | 48 | scan/alertes, backtest, `ScanMonitor`, `RealtimeScanRunner` |
+| `mcp` | 88 | serveur/outils MCP |
+| `ui` | 288 | thème, widgets, graphs, notifications de bureau |
+| `network`, `auth` | 7 + 21 | HTTP, authentification |
+
+### 1.3 Découpage Python (`fincept-qt/scripts`)
+
+| Répertoire | Rôle constaté |
+|---|---|
+| `custom/` | nos moteurs : `trading_engines/smc`, `ai_agents`, `backtest`, `data_providers`, `integrations`, `tests` |
+| `agents/finagent_core` | runtime agents historique, utilisé par `AgentService` |
+| `fincept_mcp` | outils MCP Python |
+| `Analytics`, `strategies`, `exchange`, ... | analytics du terminal |
+
+`custom/` est le point d'ancrage de Fincept Quant Intelligence. Les scripts sont
+exécutés en sous-processus par `PythonRunner`, avec `FINCEPT_DATA_DIR` pointé sur
+le dossier d'installation (`PythonRunner.cpp:719`).
+
+### 1.4 DataHub
+
+API réellement lue dans `src/datahub/DataHub.h` :
+
+- singleton `DataHub::instance()`, vivant sur le thread principal ;
+- `publish()` thread-safe, `publish_error()` avec backoff exponentiel ;
+- `subscribe(owner, topic, slot)` et `subscribe_pattern(owner, pattern, slot)` ;
+- `subscribe_errors` / `subscribe_pattern_errors` ;
+- `request(topic(s), force)` avec coalescing (100 ms par défaut), rate-limit par
+  producteur et `min_interval_ms` de la politique de topic ;
+- `peek()` (TTL) / `peek_raw()` (dernière valeur connue) ;
+- `stats()`, `age_ms()`, `last_error()`, `retire_topic()` ;
+- producteurs enregistrés via `register_producer(Producer*)`.
+
+Le DataHub est donc le bon bus pour la surveillance : elle peut s'abonner aux
+topics MT5 existants sans créer un second bus.
+
+### 1.5 PythonRunner
+
+Contrat réel (`src/python/PythonRunner.h`) :
+
+- exécution asynchrone de scripts en sous-processus, callback sur l'event loop ;
+- **maximum 3 processus concurrents** (`DEFAULT_MAX_CONCURRENT = 3`), file d'attente ;
+- `RunOptions` : `expect_json`, `timeout_ms`, `stdin_data`, `cancel_token`,
+  `credential_allowlist`, `max_output_bytes`, `stream_stdout` ;
+- `shutdown()` à la fermeture de l'application.
+
+Conséquence majeure pour P4 : chaque `mt5_provider.py` est un processus. Un cycle
+de surveillance multipliant les processus peut saturer les 3 slots et retarder
+une recherche IA. La conception doit borner le fan-out (voir §11).
+
+### 1.6 MT5 en lecture seule
+
+- `scripts/custom/data_providers/mt5/mt5_provider.py` : `fetch_candles`,
+  `fetch_mtf`, `symbols`, `account_info`, `history` ; options `--symbol`,
+  `--timeframe`, `--count`, `--analyze`, `--mtf`, `--as-of`, `--account`,
+  `--symbols/--group/--visible-only`, `--history`.
+- Aucun `order_send` dans ce fichier ni dans les agents (audit précédent).
+- `Mt5Producer` expose :
+  - `smc:candle:<SYMBOL>:<TF>`
+  - `smc:analysis:<SYMBOL>:<TF>`
+  - `smc:provisional:<SYMBOL>:<TF>`
+  - `smc:mtf:<SYMBOL>`
+  - `smc:account:<ACCOUNT_ID>`
+  - `mt5:symbols` et `mt5:symbols:manual` (cache 60 s)
+- `Mt5Producer` est enregistré une seule fois dans `app/main.cpp:852`.
+- Le catalogue d'instruments vient du serveur MT5 réellement connecté, via
+  `mt5.symbols_get()`, sans `symbol_select()` de masse.
+
+### 1.7 Moteurs SMC, MTF et Validator
+
+`trading_engines/smc/smc.py` :
+
+- `Candle`, `SwingPoint`, `Zone`, `StructureEvent` ;
+- `swing_points`, `market_structure`, `fair_value_gaps`, `order_blocks`,
+  `liquidity`, `premium_discount`, `displacement`, `session_of` ;
+- `analyze(candles)` retourne `swings`, `structure`, `order_blocks`, `fvgs`,
+  `liquidity`, `premium_discount`, `displacement`, `session`.
+
+`trading_engines/smc/mtf.py` :
+
+- `align_timeframes`, `per_timeframe_report`, `confluence`, `analyze_mtf` ;
+- hiérarchie H4 contexte, H1 intermédiaire, M15 setup, M5 confirmation, M1 trigger ;
+- sortie de confluence : `bias`, `alignment`, `verdict`, `context/intermediate/setup/execution`,
+  `divergences`, `corrections`, `contradictions`, `invalidations`,
+  `structure_events {level_breach, structure_contradiction, htf_invalidation}`,
+  `protected_level`, `broke_protected`, `missing`, `price`, `reasons`, `blockers` ;
+- bougies non clôturées exclues, `as_of` UTC unique, données périmées marquées.
+
+`trading_engines/smc/validator.py` : `validate` et `validate_roles`
+(`context=H4`, `intermediate=H1`, `setup=M15`, `confirmation=M5`, `trigger=M1`).
+Le Validator produit un statut déterministe et des raisons ; il ne prédit pas la
+rentabilité.
+
+### 1.8 Market Context
+
+`ai_agents/market_context.py` :
+
+- `instrument_category`, `resolve_category`, `build_market_context`,
+  `context_hash`, `render_context_for_agent`, `atr` ;
+- `build_market_context` exécute `validate_roles` (`market_context.py:190`) et
+  expose `validator` dans le contexte (`:282`).
+
+C'est le point naturel pour la qualification d'un événement : un seul appel
+Python peut produire MTF + Validator + qualité de données, et le contexte est
+hachable pour la réutilisation.
+
+### 1.9 Agent Engine et Research Workspace
+
+- `ai_agents/agent_engine.py` : `ROLES` (10), `AGENT_SPECS`, `OUTPUT_SCHEMA`,
+  `agent_prompt`, `validate_report`, `deterministic_red_team`, `cross_examine`,
+  `synthesize`, `_agent_trace`, `_group_conditions`.
+- `ai_agents/research_team.py` : `ResearchConfig`, `team_config`,
+  `plan_research(context, agents, max_chars, prior)`, `parse_agent_json`,
+  `run_research(context, llm_fn, config, cancel)`.
+- `ai_agents/research_workspace.py` : SQLite `research_sessions`
+  (`start`, `save`, `cancel`, `get`, `list`, `rerun`, `execute_session`),
+  base par défaut `%LOCALAPPDATA%\com.fincept.terminal.community\research.db`
+  ou `FINCEPT_DATA_DIR/research.db`.
+- **Constat structurel** : l'orchestration réelle du workflow (stages,
+  re-planification avec rapports antérieurs, réparation Quant, persistance,
+  annulation) vit dans `screens/ai_research/AiResearchScreen.cpp` (~48 KB).
+  Il n'existe aucun runner headless C++ réutilisable. C'est le principal
+  obstacle à une surveillance qui déclenche une recherche sans écran ouvert.
+
+### 1.10 Surveillance et notifications déjà présentes (à réutiliser, pas à doubler)
+
+| Composant | Fichier | Ce qu'il fait réellement |
+|---|---|---|
+| `ScanMonitor` | `algo_engine/ScanMonitor.*` | singleton thread principal ; charge les `ScanWatch` actifs, `QTimer` par watch, edge + cooldown, dispatch toast + `NotificationService` + `ScanEventRepository` |
+| `ScanWatchRepository` | `storage/repositories/ScanWatchRepository.*` | table `scan_watches` : conditions, symboles, universe, timeframe, cooldown, actions, actif, statut, last_eval/fired |
+| `ScanEventRepository` | idem | historique des déclenchements |
+| `RealtimeScanRunner` | `algo_engine/RealtimeScanRunner.*` | scan temps réel d'un univers sur un `QThread` dédié, avec état par symbole et cooldown |
+| `WatchlistAlertService` | `services/markets/WatchlistAlertService.*` | abonnements `market:quote:<SYM>`, évaluation d'alertes, cooldown 5 min, Toast + NotificationService |
+| `WatchlistRepository` | `storage/repositories/WatchlistRepository.*` | watchlists, symboles, alertes (v054) |
+| `NotificationService` | `services/notifications/NotificationService.*` | 15 providers enregistrés, **dont `NtfyProvider`**, historique, triggers |
+| `DesktopNotifier` / `ToastService` | `ui/notifications/*` | notification bureau / toast |
+
+Aucun de ces composants ne connaît les événements SMC structurels. Mais leurs
+patrons (singleton, `QTimer`, repository, cooldown, notification) sont les
+conventions à réutiliser.
+
+### 1.11 Persistance
+
+- SQLite applicative `fincept.db` via `Database::instance()`, migrations
+  numérotées `v001`..`v066`, `BaseRepository<T>`, `Result<T>`.
+- Repositories existants (une trentaine) : watchlists, scan watches/events,
+  alertes, sessions, configurations LLM, etc.
+- La base des sessions de recherche (`research.db`) est **séparée**, côté
+  Python (`ResearchWorkspace`).
+- Les réglages non structurés passent par `SettingsRepository` (clé/valeur).
+
+### 1.12 Écrans et self-tests
+
+- Enregistrement des écrans dans `app/WindowFrame_Setup.cpp` :
+  `dock_router_->register_factory("smc_lab", ...)`, `("ai_research", ...)`.
+- Table unique des self-tests headless dans `app/main.cpp:1901` :
+  `--selftest-tools`, `--selftest-llm-tools`, `--selftest-mcp-server`,
+  `--selftest-ui-tools`, `--selftest-feeds`, `--selftest-dock-layout`,
+  `--selftest-live-table`, `--selftest-chart-kit`, `--selftest-fno-algo`,
+  `--selftest-universe-scan`, `--selftest-paper`, `--selftest-portfolio-monitor`,
+  `--selftest-portfolio-replication`, `--selftest-arena`.
+  `--selftest-list` énumère la table ; ajouter une suite suffit à ce que la CI
+  la voie.
+- Tests Python : `scripts/custom/tests/*` exécutés par le workflow
+  `build-cpp.yml` (239 tests verts au dernier état local).
+- `ScreenSmokeTest` construit tous les écrans enregistrés pour attraper les
+  erreurs de runtime natifs.
+
+### 1.13 Constats structurants
+
+1. **La logique de recherche IA est captive de l'écran** : aucun service
+   headless ne peut déclencher un run complet. P4 doit extraire un
+   `ResearchSessionRunner` réutilisable (écran + moniteur), pas dupliquer la
+   boucle.
+2. **Pas de contrat d'événement SMC normalisé** : les données utiles existent
+   (`structure_events`, zones, divergences), mais rien ne les transforme en
+   événement dédupliqué et qualifié.
+3. **La surveillance existante n'est pas SMC** : `ScanMonitor` et
+   `WatchlistAlertService` travaillent sur des conditions/prix, pas sur les
+   structures MTF.
+4. **Aucune persistance de qualification ni de lien événement → session IA**.
+5. **Fan-out de processus** : chaque instrument/timeframe MT5 est un processus
+   Python ; la limite de 3 impose une cadence et une priorité.
+6. **Deux bases** : `fincept.db` (C++) et `research.db` (Python). Le lien
+   événement → session doit tolérer une base Python absente ou verrouillée.
+7. **Pas de service de surveillance SMC** : il faut un coordinateur possédé par
+   l'application (comme `ScanMonitor`), démarré dans `main.cpp` et arrêté sur
+   `aboutToQuit`.
+
+---
+
+## 2. Inventaire des composants réutilisables
+
+| Besoin P4 | Composant existant | Réutilisation | Nouveau code |
+|---|---|---|---|
+| Bus de données | `DataHub` | tel quel | - |
+| Données MT5 | `Mt5Producer`, `mt5_provider.py` | tel quel | - |
+| Catalogue instruments | topic `mt5:symbols` | tel quel | - |
+| Contexte marché | `build_market_context` | tel quel | - |
+| MTF | `confluence`, `analyze_mtf` | tel quel | - |
+| Validator | `validate_roles` | via Market Context | - |
+| Sessions de recherche | `ResearchWorkspace` | tel quel | - |
+| Boucle de recherche | `ResearchSessionRunner` | **à extraire de l'écran** | `src/services/agents/ResearchSessionRunner.*` |
+| Notifications | `NotificationService` + `NtfyProvider` | tel quel | éventuel `NotifTrigger::MarketMonitor` |
+| Patron de surveillance | `ScanMonitor`, `ScanWatchRepository` | patron, pas la table | repos `monitor_*` |
+| Watchlist | `WatchlistRepository` | optionnel (source d'instruments) | config de surveillance dédiée |
+| Réglages | `SettingsRepository` | tel quel | clés `monitor.*` |
+| Écran | convention `register_factory` | patron | `screens/monitor/MonitorScreen.*` |
+| Tests C++ | table `kSelftestSuites` | patron | `--selftest-monitor` |
+| Tests Python | `scripts/custom/tests` | patron | `test_monitor_engine.py` |
+
+---
+
+## 3. Tableau des responsabilités
+
+Principe : C++ = interface, orchestration, persistance, threads, dispatch ;
+Python = logique métier déterministe (SMC, MTF, Validator, contexte, politique
+d'événements), conformément aux conventions du dépôt.
+
+| Responsabilité | C++ | Python | Justification |
+|---|---|---|---|
+| Monitoring Coordinator | **Oui** (`MonitorCoordinator`) | - | service Qt, timers, DataHub, cycle de vie |
+| Instrument Registry | oui (consommation `mt5:symbols`) | source MT5 (existant) | le catalogue est déjà produit par `Mt5Producer` |
+| Watchlist Manager | **Oui** (repo SQLite + UI) | - | persistance et UI Qt |
+| Market Data Scheduler | **Oui** | - | timers, `DataHub::request`, backoff |
+| SMC Event Adapter | collecte | **Oui** (normalisation dans `monitor_engine.py`) | la sémantique SMC est métier |
+| Event Detector | - | **Oui** | règles, confirmation, hiérarchie |
+| Qualification Engine | persistance des transitions | **Oui** (machine à états, politique) | logique métier configurable |
+| Validator gate | - | **Oui** (existant, via contexte) | déjà autoritaire |
+| AI Research Dispatcher | **Oui** (`ResearchSessionRunner`, `LlmService`) | contrats/prompts existants | l'accès LLM est C++ |
+| Dedup / Cooldown | persistance + gate | calcul des clés | état durable C++, sémantique Python |
+| State Repository | **Oui** | - | SQLite applicative via repositories |
+| Notification Dispatcher | **Oui** | - | `NotificationService` |
+| Dashboard | **Oui** (`MonitorScreen`) | - | Qt |
+| Tests de simulation | selftest C++ | tests Python | conventions existantes |
+
+---
+
+## 4. Architecture proposée
+
+### 4.1 Vue d'ensemble
+
+```
+MT5 (lecture seule)
+  └─ mt5_provider.py ──► Mt5Producer ──► DataHub (smc:*, mt5:symbols)
+                                            │
+                                  MonitorCoordinator (C++, thread principal)
+                                    ├─ MonitorCatalog (instruments, fraîcheur)
+                                    ├─ MonitorScheduler (timers, priorités, backoff)
+                                    ├─ MonitorGate (dedup + cooldown)
+                                    ├─ MonitorRepository (état, événements, métriques)
+                                    ├─ analyst.py monitor-detect / monitor-qualify (Python, max 3 slots)
+                                    │     └─ SMC/MTF/Validator/Market Context existants
+                                    ├─ ResearchSessionRunner ──► LlmService ──► Agent Engine
+                                    │                                └─ ResearchWorkspace (research.db)
+                                    ├─ NotificationService (ntfy, ...)
+                                    └─ MonitorScreen (dashboard Qt)
+```
+
+Aucun second DataHub, aucun second `Mt5Producer`, aucun second Agent Engine.
+
+### 4.2 Composants et fichiers
+
+| # | Composant | Fichiers existants concernés | Nouveaux fichiers |
+|---|---|---|---|
+| 1 | Monitoring Coordinator | `app/main.cpp` (démarrage comme `ScanMonitor`), `algo_engine/ScanMonitor.*` (patron), `datahub/DataHub.h` | `src/monitor/MonitorCoordinator.h/.cpp` |
+| 2 | Instrument Registry | `datahub/Mt5Producer.*`, `mt5_provider.py` (`symbols`) | `src/monitor/MonitorCatalog.h/.cpp` |
+| 3 | Watchlist Manager | `WatchlistRepository.*` (option), `SettingsRepository.*` | `src/monitor/MonitorWatchlist.h/.cpp`, `src/storage/repositories/MonitorWatchRepository.h/.cpp` |
+| 4 | Market Data Scheduler | `DataHub` (`request`, `age_ms`, `last_error`), `Mt5Producer` | `src/monitor/MonitorScheduler.h/.cpp` |
+| 5 | SMC Event Adapter | `mtf.py` (`structure_events`, divergences), `smc.py` (`analyze`) | `scripts/custom/ai_agents/monitor_engine.py` (normalisation), `src/monitor/SmcEventAdapter.h/.cpp` (collecte) |
+| 6 | Event Detector | `mtf.py`, `validator.py` | `monitor_engine.py::detect_events` |
+| 7 | Qualification Engine | `market_context.py` (`build_market_context` → `validate_roles`) | `monitor_engine.py::qualify`, `src/monitor/MonitorQualification.h/.cpp` (état) |
+| 8 | AI Research Dispatcher | `AiResearchScreen.cpp` (logique à extraire), `LlmService`, `research_team.py`, `agent_engine.py` | `src/services/agents/ResearchSessionRunner.h/.cpp`, `src/monitor/MonitorResearchDispatcher.h/.cpp` |
+| 9 | Cooldown / Dedup | `ScanMonitor.cpp` (patron edge+cooldown), `ScanWatchRepository` | `src/monitor/MonitorGate.h/.cpp`, `monitor_engine.py::dedup_key` |
+| 10 | State Repository | `BaseRepository.h`, `storage/sqlite/migrations/v066_notes_board.cpp` (dernier), `ScanWatchRepository` (patron) | `src/storage/repositories/MonitorEventRepository.h/.cpp`, `MonitorWatchRepository`, `MonitorLinkRepository`, migration `v067_market_monitoring.cpp` |
+| 11 | Notification Dispatcher | `services/notifications/NotificationService.*`, `providers/NtfyProvider.*` | extension éventuelle de `NotifTrigger` |
+| 12 | Monitor Dashboard | `app/WindowFrame_Setup.cpp` (`register_factory`), `screens/smc/SmcLabScreen.*` (patron d'écran DataHub) | `src/screens/monitor/MonitorScreen.h/.cpp` |
+| 13 | Tests | `app/main.cpp` (`kSelftestSuites`), `scripts/custom/tests` | `src/monitor/MonitorSelftest.h/.cpp`, `scripts/custom/tests/test_monitor_engine.py` |
+
+---
+
+## 5. Flux de données
+
+### 5.1 Cycle de surveillance
+
+```mermaid
+flowchart TD
+    A[MT5 connecté] -->|symbols_get| B[mt5_provider --symbols]
+    B --> C[DataHub mt5:symbols]
+    C --> D[MonitorCatalog]
+    D --> E[MonitorScheduler]
+    E -->|request smc:mtf + smc:analysis| F[Mt5Producer]
+    F -->|PythonRunner max 3| G[mt5_provider --mtf]
+    G --> H[DataHub smc:mtf:SYMBOL]
+    H --> I[MonitorCoordinator]
+    I -->|batch JSON| J[analyst.py monitor-detect]
+    J -->|événements normalisés| K[MonitorGate dedup + cooldown]
+    K -->|nouveaux seulement| L[analyst.py monitor-qualify]
+    L --> M[Motifs SMC/MTF/Validator existants]
+    M -->|VALIDATED / CAUTION / REJECT| N[MonitorRepository]
+    N -->|VALIDATED + politique de coût| O[ResearchSessionRunner]
+    O --> P[Agent Engine 10 agents]
+    P --> Q[ResearchWorkspace research.db]
+    O --> R[NotificationService ntfy]
+    N --> S[MonitorScreen]
+```
+
+### 5.2 Séquence d'un déclenchement
+
+```mermaid
+sequenceDiagram
+    participant MT5
+    participant Hub as DataHub
+    participant Mon as MonitorCoordinator
+    participant Py as analyst.py
+    participant Repo as MonitorRepository
+    participant Res as ResearchSessionRunner
+    participant LLM as LlmService
+    MT5->>Hub: smc:mtf / smc:analysis (publie)
+    Hub->>Mon: abonnement livre le snapshot
+    Mon->>Py: monitor-detect (batch borné, via PythonRunner)
+    Py-->>Mon: événements + dedup_key + priorité
+    Mon->>Repo: upsert événement (DETECTED)
+    Mon->>Py: monitor-qualify (contexte partagé as_of)
+    Py-->>Mon: statut Validator + verdict MTF + raisons
+    Mon->>Repo: transition (VALIDATED / BLOCKED / EXPIRED)
+    alt VALIDATED et budget disponible
+        Mon->>Res: start_research(agent_subset, context_hash)
+        Res->>LLM: chat_streaming par agent
+        LLM-->>Res: rapports
+        Res->>Repo: lien session + statut
+        Mon->>Repo: COMPLETED
+    else bloqué
+        Mon->>Repo: BLOCKED avec raison
+    end
+```
+
+---
+
+## 6. Machine à états
+
+```mermaid
+stateDiagram-v2
+    [*] --> DETECTED
+    DETECTED --> QUALIFYING
+    DETECTED --> IGNORED: type désactivé / doublon
+    QUALIFYING --> AWAITING_CONFIRMATION: non confirmé / data stale
+    QUALIFYING --> VALIDATED: Validator VALID et fraîcheur OK
+    QUALIFYING --> BLOCKED: cooldown / budget / données périmées
+    QUALIFYING --> INVALIDATED: contradiction HTF
+    QUALIFYING --> ERROR: échec Python / MT5
+    AWAITING_CONFIRMATION --> VALIDATED: confirmation reçue
+    AWAITING_CONFIRMATION --> EXPIRED: TTL dépassé
+    AWAITING_CONFIRMATION --> INVALIDATED: invalidation
+    AWAITING_CONFIRMATION --> ERROR: erreur répétée
+    VALIDATED --> AI_RESEARCH_PENDING: budget OK
+    VALIDATED --> IGNORED: recherche auto désactivée
+    AI_RESEARCH_PENDING --> AI_RESEARCH_RUNNING
+    AI_RESEARCH_RUNNING --> COMPLETED
+    AI_RESEARCH_RUNNING --> ERROR: provider / parsing
+    BLOCKED --> QUALIFYING: cooldown expiré / données revenues
+    ERROR --> QUALIFYING: retry borné
+    COMPLETED --> [*]
+    EXPIRED --> [*]
+    INVALIDATED --> [*]
+    IGNORED --> [*]
+```
+
+La politique par type d'événement définit : étapes obligatoires, TTL,
+nécessité d'une confirmation M5/M1, budget de recherche, agents autorisés.
+
+---
+
+## 7. Contrat des événements
+
+```json
+{
+  "event_id": "sha1:...",
+  "dedup_key": "V75|M15|CHOCH|bullish|above:69884.22|2026-12-09T10:15:00Z",
+  "instrument": "Volatility 75 Index",
+  "category": "synthetic",
+  "timeframe": "M15",
+  "event_type": "CHOCH",
+  "direction": "bullish",
+  "level": 69884.22,
+  "zone": {"kind": "order_block", "low": 69800.0, "high": 69884.22},
+  "event_time": "2026-12-09T10:15:00Z",
+  "detected_at": "2026-12-09T10:15:04Z",
+  "as_of": "2026-12-09T10:16:00Z",
+  "confirmation": "confirmed",
+  "data_quality": {"stale": false, "missing": [], "complete": true},
+  "priority": 70,
+  "source": "datahub:smc:mtf:Volatility 75 Index",
+  "provenance": "mtf.py:structure_events",
+  "context_hash": "2b55...",
+  "state": "DETECTED",
+  "payload": {}
+}
+```
+
+Règles :
+
+- `confirmation` vaut `confirmed` ou `provisional`. Un événement provisoire
+  (`smc:provisional:*`) ne peut jamais atteindre `VALIDATED`.
+- `event_time` est le temps de clôture de bougie du moteur, `detected_at` celui
+  de l'adaptateur, `as_of` le temps UTC partagé du contexte.
+- `LEVEL_BREACH`, `STRUCTURE_CONTRADICTION` et `HTF_INVALIDATION` sont trois
+  `event_type` distincts, jamais fusionnés.
+- Une cassure de niveau seule ne produit pas `HTF_INVALIDATION`.
+- `priority` est déterministe : HTF_INVALIDATION > STRUCTURE_CONTRADICTION >
+  CHoCH confirmé H4 > BOS H4 > CHoCH M15 > zone rejection > FVG/OB >
+  LEVEL_BREACH > displacement > sweep > provisional.
+
+Types pris en charge : `BOS`, `CHOCH`, `FVG`, `ORDER_BLOCK`, `ZONE_INTERACTION`,
+`ZONE_REJECTION`, `DISPLACEMENT`, `LIQUIDITY_SWEEP`, `LEVEL_BREACH`,
+`STRUCTURE_CONTRADICTION`, `HTF_INVALIDATION`.
+
+---
+
+## 8. Stratégie de déduplication
+
+Trois niveaux :
+
+1. **Identité d'événement** (`dedup_key`) : `instrument | timeframe | event_type |
+   direction | niveau canonique | ancre structurelle`. L'ancre est l'index ou
+   l'horodatage du dernier swing/événement confirmé, pas l'instant de détection :
+   le même événement republié à chaque tick garde la même clé.
+2. **Fenêtre d'événement** : une clé identique dans la fenêtre de
+   re-publication (par défaut 1 h, configurable) est ignorée et incrémente
+   `duplicates_ignored`.
+3. **Cooldown de déclenchement** : même après un nouvel événement distinct,
+   pas de recherche IA si `(instrument, event_type|catégorie)` est sous cooldown
+   ou si le quota de période est atteint. Le cooldown est persisté pour survivre
+   au redémarrage.
+
+Clés stockées en `UNIQUE` dans `monitor_event.dedup_key` : la reprise après
+redémarrage ne peut pas réinsérer ni relancer le même déclenchement.
+
+---
+
+## 9. Politique de coûts
+
+| Paramètre | Proposé | Source |
+|---|---|---|
+| Recherches max / instrument / heure | 2 (défaut) | `SettingsRepository` `monitor.max_research_per_hour` |
+| Recherches simultanées | 1 (défaut), max 2 | `monitor.max_concurrent_research` |
+| Budget de tokens / recherche | plafond utilisateur `max_tokens` par appel, politique par rôle existante (`FINCEPT_AI_RESEARCH_TOKEN_POLICY`) | `LlmService` + `AiResearchScreen` |
+| Budget par rôle | Red Team/Synthesizer = plafond utilisateur ; agents courts plafonnés plus bas si configuré | politique par rôle |
+| Cooldown instrument | 15 min (défaut) | `monitor.cooldown_minutes` |
+| Cooldown type d'événement | 5 min pour M1/M5, 30 min pour H4/H1 | configurable |
+| Déduplication | §8 | - |
+| Réutilisation de contexte | si `context_hash` identique et `as_of` < 15 min | `monitor.context_reuse_minutes` |
+| Désactivation globale | `monitor.enabled = false` (défaut **off**) | réglages |
+| Sélection d'agents | par type d'événement (voir §12, P4.3) | `research_team.plan_research(agents=...)` |
+| Historique de consommation | `monitor_metric` + `monitor_research_link` (tokens in/out, provider, modèle) | nouvelle table |
+
+Sélection d'agents proposée (jamais 10 par défaut) :
+
+| Événement | Agents | Justification |
+|---|---|---|
+| `LEVEL_BREACH` simple | `smc_analyst`, `risk_analyst` | pas de débat tant que la structure n'est pas en cause |
+| `BOS`/`CHOCH` H4/H1 confirmé | `market_context`, `smc_analyst`, `risk_analyst`, `red_team`, `synthesizer` | contexte + contradiction |
+| Setup M15 + rejet M5 | + `bull_researcher`, `bear_researcher`, `quant_analyst` | débat complet si validation |
+| `HTF_INVALIDATION` | `market_context`, `smc_analyst`, `risk_analyst`, `red_team`, `synthesizer` | invalidation, pas de thèse d'entrée |
+| `STRUCTURE_CONTRADICTION` | `smc_analyst`, `red_team`, `synthesizer` | arbitrage |
+
+---
+
+## 10. Persistance proposée
+
+Migration `v067_market_monitoring.cpp` (convention `v0XX_nom.cpp` + enregistrement
+`MigrationRunner`). Tables :
+
+```sql
+CREATE TABLE monitor_watch (
+  id TEXT PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  category TEXT,
+  timeframes TEXT NOT NULL DEFAULT '["H4","H1","M15","M5","M1"]',
+  event_types TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  config_json TEXT,
+  created_at TEXT, updated_at TEXT,
+  UNIQUE(symbol)
+);
+
+CREATE TABLE monitor_event (
+  id TEXT PRIMARY KEY,
+  dedup_key TEXT NOT NULL UNIQUE,
+  watch_id TEXT,
+  symbol TEXT NOT NULL,
+  category TEXT,
+  timeframe TEXT,
+  event_type TEXT NOT NULL,
+  direction TEXT,
+  level REAL,
+  zone_low REAL, zone_high REAL,
+  event_time TEXT, detected_at TEXT, as_of TEXT,
+  confirmation TEXT,
+  data_quality_json TEXT,
+  priority INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL,
+  context_hash TEXT,
+  payload_json TEXT,
+  created_at TEXT, updated_at TEXT
+);
+CREATE INDEX idx_monitor_event_state ON monitor_event(state);
+CREATE INDEX idx_monitor_event_symbol ON monitor_event(symbol, event_time);
+
+CREATE TABLE monitor_qualification (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id TEXT NOT NULL,
+  from_state TEXT, to_state TEXT NOT NULL,
+  detail TEXT, at TEXT NOT NULL
+);
+
+CREATE TABLE monitor_research_link (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id TEXT NOT NULL,
+  research_session_id TEXT,
+  status TEXT NOT NULL,
+  agents_json TEXT,
+  provider TEXT, model TEXT,
+  prompt_tokens INTEGER, completion_tokens INTEGER,
+  started_at TEXT, completed_at TEXT,
+  error TEXT
+);
+
+CREATE TABLE monitor_cooldown (
+  scope_key TEXT PRIMARY KEY,
+  last_fired_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+
+CREATE TABLE monitor_notification (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id TEXT, provider TEXT, ok INTEGER, error TEXT, sent_at TEXT
+);
+
+CREATE TABLE monitor_metric (
+  day TEXT NOT NULL, symbol TEXT,
+  events_detected INTEGER DEFAULT 0,
+  duplicates_ignored INTEGER DEFAULT 0,
+  researches_started INTEGER DEFAULT 0,
+  researches_completed INTEGER DEFAULT 0,
+  tokens_in INTEGER DEFAULT 0, tokens_out INTEGER DEFAULT 0,
+  errors INTEGER DEFAULT 0,
+  PRIMARY KEY(day, symbol)
+);
+```
+
+Repositories C++ correspondants dans `src/storage/repositories/` :
+`MonitorWatchRepository`, `MonitorEventRepository`, `MonitorLinkRepository`.
+Configuration globale : `SettingsRepository` (`monitor.enabled`, quotas,
+cooldowns). Les sessions de recherche restent dans `research.db` et sont liées
+par `research_session_id`.
+
+---
+
+## 11. Concurrence et reprise
+
+| Risque | Mesure |
+|---|---|
+| Saturation des 3 slots `PythonRunner` | un seul cycle de détection à la fois ; qualification séquentielle priorisée ; timeout par appel ; jamais de recherche IA lancée pendant qu'une qualification critique tourne |
+| Fan-out MT5 (1 processus par symbole MTF, 1 par TF snapshot) | watchlist bornée (défaut 10 instruments), cadence H4/H1 lente, M15/M5/M1 alignés, `min_interval_ms` du DataHub respecté, pas de `force=true` en boucle |
+| Blocage UI | aucun calcul lourd sur le thread GUI : PythonRunner et LlmService sont asynchrones ; repository sur le thread principal comme les autres services |
+| Déconnexion MT5 | `subscribe_pattern_errors("smc:*")` + `mt5:symbols` ; passage en `BLOCKED`/`ERROR`, backoff, pas de recherche sur données périmées |
+| Données périmées | fraîcheur par timeframe (`stale_after_seconds`) + `data_quality` ; un événement stale ne peut pas être VALIDATED |
+| Un instrument en erreur | état par watch, try/catch par cycle, les autres continuent |
+| Démarrage/arrêt | service possédé par l'application, `start()` idempotent, arrêt sur `aboutToQuit` avant `PythonRunner::shutdown()` ; timers stoppés, abonnements libérés, token d'annulation des recherches |
+| Redémarrage | rechargement des watches, événements `AI_RESEARCH_RUNNING` marqués `interrupted` puis réévalués (jamais relancés à l'aveugle), cooldowns restaurés, `dedup_key` UNIQUE |
+| Sessions bloquées `pending` | le dispatcher marque `failed` avec résultat partiel (déjà implémenté côté écran, à réutiliser dans le runner) |
+| Ordre trading | aucun appel à `src/trading` depuis le moniteur ; MT5 provider en lecture seule |
+
+Priorités de file proposées : `HTF_INVALIDATION` > `STRUCTURE_CONTRADICTION` >
+recherche IA déjà validée > qualification > rafraîchissement de routine.
+
+---
+
+## 12. Découpage P4.1 à P4.6
+
+### P4.1 - Monitoring Service et Watchlist
+- Migration `v067`, trois repositories, `MonitorCoordinator` squelette,
+  `MonitorCatalog`, `MonitorScreen` minimal (liste, ajout/retrait, start/pause/stop).
+- Démarrage dans `main.cpp` à côté de `ScanMonitor`, arrêt propre.
+- Tests : repository CRUD, restauration après redémarrage, catalogue depuis
+  `mt5:symbols`, self-test `--selftest-monitor`.
+- Critère : ajouter un instrument, le désactiver, redémarrer, retrouver l'état.
+
+### P4.2 - SMC Event Adapter et détection
+- `monitor_engine.py::detect_events`, contrat §7, priorité, confirmation.
+- `SmcEventAdapter` C++ qui lit `smc:mtf` / `smc:analysis` / `smc:provisional`.
+- Fixtures réelles de MTF JSON dans `scripts/custom/tests/fixtures/`.
+- Tests : BOS/CHoCH confirmés vs provisoires, LEVEL_BREACH vs
+  HTF_INVALIDATION, timeframes, doublons.
+- Critère : rejouer un snapshot réel produit les mêmes événements qu'une
+  analyse manuelle.
+
+### P4.3 - Qualification et déclenchement IA
+- `monitor_engine.py::qualify` + machine à états §6.
+- `ResearchSessionRunner` extrait de `AiResearchScreen` (refactor sans perte de
+  comportement ; l'écran devient une vue).
+- `MonitorResearchDispatcher`, politique de coût §9, sélection d'agents.
+- Tests : transitions, VALIDATED seulement si Validator VALID, cooldowns,
+  budget, dédup, échec provider isolé.
+
+### P4.4 - Dashboard
+- Vue globale, vue instrument, flux événementiel, contrôles start/pause/stop,
+  activation par instrument, lien vers la session de recherche.
+- Réutilisation des composants UI existants.
+- Test : `ScreenSmokeTest` construit l'écran.
+
+### P4.5 - Notifications et persistance
+- Ntfy via `NotificationService`, anti-répétition (une notification par
+  transition significative), historique `monitor_notification`.
+- Reprise après redémarrage, liens sessions, métriques.
+- Tests : doublons, cooldown, reprise.
+
+### P4.6 - Tests simulés et validation réelle
+- Simulations sans MT5 : multi-instruments, multi-TF, données périmées ou
+  manquantes, déconnexion, doublons, contradictions, cooldowns, limites,
+  redémarrage, déclenchement IA, échec LLM, arrêt propre.
+- Self-test C++ `--selftest-monitor` enregistré dans `kSelftestSuites`.
+- Test réel dans l'application avec MT5 connecté, sans aucun ordre.
+- Critère final §15 du prompt projet.
+
+---
+
+## 13. Risques et décisions architecturales à valider
+
+| # | Décision | Option recommandée | Alternatives | Pourquoi c'est structurant |
+|---|---|---|---|---|
+| 1 | Nouveau service ou extension de `ScanMonitor` ? | nouveau `MonitorCoordinator` réutilisant les patrons | étendre `ScanWatch` | `ScanMonitor` travaille sur conditions de prix via `CandleDataFetcher`, pas sur les structures SMC MT5 ; les mélanger brouille deux domaines |
+| 2 | Où vit la boucle de recherche ? | extraire `ResearchSessionRunner` de l'écran | dupliquer la boucle dans le moniteur ; passer par `AgentService::run_team` | `AgentService::run_team` exécute le runtime `finagent_core`, pas les contrats des dix agents de `agent_engine.py` ; dupliquer créerait un second Agent Engine |
+| 3 | Détection d'événements en C++ ou Python ? | Python (`monitor_engine.py`), C++ collecte et persiste | tout C++ | la sémantique SMC/confirmation est métier ; C++ garde le temps réel et l'état |
+| 4 | Source de la watchlist | table `monitor_watch` dédiée, catalogue `mt5:symbols` | réutiliser `WatchlistRepository` | une watchlist manuelle n'a pas timeframes/event_types/enabled par instrument ; la réutilisation directe forcerait des colonnes étrangères |
+| 5 | Qualification : Validator sur quel contexte ? | `analyst.py context` sur les bougies du cycle, avec cache par `context_hash` | valider sur le MTF déjà publié | `validate_roles` exige bougies + snapshots par TF ; le contexte est le seul chemin qui le fasse déjà correctement |
+| 6 | Base de persistance du moniteur | `fincept.db` (repositories C++) | `research.db` Python | le coordinateur est C++ ; les sessions de recherche restent dans `research.db` et sont liées par id |
+| 7 | Fréquence de collecte MT5 | bornée : H4/H1 lent, M15/M5/M1 alignés, max 10 instruments | scan large toutes les secondes | chaque TF = un processus Python, max 3 concurrents |
+| 8 | Recherche automatique activée par défaut ? | **non** (`monitor.enabled=false`) | oui | évite toute dépense LLM avant validation utilisateur |
+| 9 | Nombre d'agents par événement | sous-ensemble par type (§9) | toujours 10 | coût et latence |
+| 10 | Seuil de fraîcheur par TF | `stale_after_seconds(tf)` existant, facteur 2 | seuils fixes | réutilise la règle MTF déjà testée |
+| 11 | Notification : nouveau trigger ou réutiliser `PriceAlert` ? | ajouter `NotifTrigger::MarketMonitor` | réutiliser `PriceAlert` | filtre utilisateur clair sans détourner une catégorie existante |
+| 12 | Test réel MT5 | après P4.6, avec accord utilisateur | avant | MT5 peut être déconnecté ; les tests simulés précèdent |
+
+Décisions **bloquantes avant P4.1** : 1, 2, 4, 6, 8. Les autres peuvent être
+tranchées pendant l'implémentation.
+
+---
+
+## 14. Fichiers inspectés pour cet audit
+
+`README.md`, `AUDIT_PHASE2.md`, `AUDIT_PHASE3.md`,
+`fincept-qt/src/datahub/DataHub.h`, `datahub/Mt5Producer.h/.cpp`,
+`fincept-qt/src/python/PythonRunner.h`,
+`fincept-qt/src/algo_engine/ScanMonitor.h/.cpp`, `RealtimeScanRunner.h`,
+`AlgoScanner.h`, `fincept-qt/src/services/notifications/NotificationService.h/.cpp`,
+`fincept-qt/src/services/markets/WatchlistAlertService.h`,
+`fincept-qt/src/storage/repositories/WatchlistRepository.h`,
+`ScanWatchRepository.h`, `ScanEventRepository.h`, `SettingsRepository.h`,
+`fincept-qt/src/services/llm/LlmService.h/.cpp`, `LlmRequestBuilders.cpp`,
+`LlmHttpHelpers.cpp`, `ModelCatalog.cpp`,
+`fincept-qt/src/services/agents/AgentService.h`,
+`fincept-qt/scripts/custom/analyst.py`,
+`ai_agents/{agent_engine,research_team,research_workspace,market_context}.py`,
+`trading_engines/smc/{smc,mtf,validator,scanner}.py`,
+`data_providers/mt5/mt5_provider.py`,
+`fincept-qt/src/app/main.cpp`, `WindowFrame_Setup.cpp`, `ScreenAliases.h`,
+`ScreenSmokeTest.h`, `fincept-qt/.github` workflows (`build-cpp.yml`),
+`fincept-qt/src/storage/sqlite/migrations/*`.
+
+Limites de l'audit : MT5 réel et provider LLM non sollicités dans cet
+environnement ; la CI du HEAD était encore en cours ; aucun test de charge du
+fan-out de processus n'a encore été exécuté.
