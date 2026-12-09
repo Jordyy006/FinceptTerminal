@@ -73,4 +73,79 @@ inline constexpr const char* kMonitorEventSchema[] = {
 inline constexpr int kMonitorEventSchemaCount =
     static_cast<int>(sizeof(kMonitorEventSchema) / sizeof(kMonitorEventSchema[0]));
 
+// P4.3: qualifications (a situation, not an event), their state history,
+// research jobs (idempotent by trigger_key) and the token ledger.
+// Research policy settings stay in SettingsRepository - no redundant table.
+inline constexpr const char* kMonitorQualificationSchema[] = {
+    "CREATE TABLE IF NOT EXISTS monitor_qualification ("
+    " id TEXT PRIMARY KEY,"
+    " symbol TEXT NOT NULL,"
+    " scenario TEXT NOT NULL,"
+    " direction TEXT NOT NULL DEFAULT '',"
+    " state TEXT NOT NULL,"
+    " anchor TEXT,"
+    " event_ids TEXT,"
+    " timeframes TEXT,"
+    " context_hash TEXT,"
+    " validator_verdict TEXT,"
+    " mtf_verdict TEXT,"
+    " checks TEXT,"
+    " blockers TEXT,"
+    " awaiting TEXT,"
+    " next_expected TEXT,"
+    " trigger_key TEXT,"
+    " profile TEXT,"
+    " agents TEXT,"
+    " created_at TEXT NOT NULL DEFAULT '',"
+    " updated_at TEXT NOT NULL DEFAULT ''"
+    ")",
+    "CREATE INDEX IF NOT EXISTS idx_monitor_qualification_state "
+    "ON monitor_qualification(state, updated_at)",
+    "CREATE TABLE IF NOT EXISTS monitor_qualification_history ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " qualification_id TEXT NOT NULL,"
+    " from_state TEXT,"
+    " to_state TEXT NOT NULL,"
+    " reason TEXT,"
+    " at TEXT NOT NULL"
+    ")",
+    "CREATE INDEX IF NOT EXISTS idx_monitor_qualification_history "
+    "ON monitor_qualification_history(qualification_id, id)",
+    "CREATE TABLE IF NOT EXISTS monitor_research_job ("
+    " id TEXT PRIMARY KEY,"
+    " qualification_id TEXT NOT NULL,"
+    " trigger_key TEXT NOT NULL UNIQUE,"
+    " profile TEXT,"
+    " agents TEXT,"
+    " state TEXT NOT NULL,"
+    " session_id TEXT,"
+    " provider TEXT,"
+    " model TEXT,"
+    " prompt_tokens INTEGER,"
+    " completion_tokens INTEGER,"
+    " error TEXT,"
+    " created_at TEXT NOT NULL DEFAULT '',"
+    " started_at TEXT,"
+    " completed_at TEXT"
+    ")",
+    "CREATE INDEX IF NOT EXISTS idx_monitor_research_job_state "
+    "ON monitor_research_job(state, created_at)",
+    "CREATE TABLE IF NOT EXISTS monitor_budget_ledger ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " day TEXT NOT NULL,"
+    " symbol TEXT,"
+    " qualification_id TEXT,"
+    " job_id TEXT,"
+    " prompt_tokens INTEGER NOT NULL DEFAULT 0,"
+    " completion_tokens INTEGER NOT NULL DEFAULT 0,"
+    " at TEXT NOT NULL"
+    ")",
+    "CREATE INDEX IF NOT EXISTS idx_monitor_budget_day "
+    "ON monitor_budget_ledger(day, symbol)",
+};
+
+inline constexpr int kMonitorQualificationSchemaCount =
+    static_cast<int>(sizeof(kMonitorQualificationSchema) /
+                     sizeof(kMonitorQualificationSchema[0]));
+
 } // namespace fincept::monitor

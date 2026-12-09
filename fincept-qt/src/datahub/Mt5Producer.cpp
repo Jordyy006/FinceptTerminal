@@ -130,6 +130,11 @@ void Mt5Producer::publish_mtf_result(const QString& symbol, const QJsonObject& r
         if (entry.contains("provisional"))
             hub.publish(QStringLiteral("smc:provisional:%1:%2").arg(symbol, it.key()),
                         entry.value("provisional").toVariant());
+        // The batch already fetched these candles: publish them so the
+        // monitor can run the Validator without a second MT5 process.
+        if (entry.contains("candles"))
+            hub.publish(QStringLiteral("smc:candle:%1:%2").arg(symbol, it.key()),
+                        entry.value("candles").toArray().toVariantList());
     }
     hub.publish(QStringLiteral("smc:mtf:%1").arg(symbol), result.toVariantMap());
 }

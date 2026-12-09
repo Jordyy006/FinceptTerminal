@@ -45,10 +45,12 @@ class FakeMt5:
 
 
 def _with_fake(fake, body):
-    saved = (mt5_provider._mt5, mt5_provider._candle, mt5_provider._split,
-             mt5_provider.analyze, mt5_provider.provisional_overlay, mt5_provider.analyze_mtf)
+    saved = (mt5_provider._mt5, mt5_provider._candle, mt5_provider._candle_dict,
+             mt5_provider._split, mt5_provider.analyze,
+             mt5_provider.provisional_overlay, mt5_provider.analyze_mtf)
     mt5_provider._mt5 = lambda: fake
     mt5_provider._candle = lambda symbol, tf, c, as_of: types.SimpleNamespace(timestamp=c)
+    mt5_provider._candle_dict = lambda candle: {"timestamp": candle.timestamp}
     mt5_provider._split = lambda rows: (rows, None)
     mt5_provider.analyze = lambda closed: {"ok": True}
     mt5_provider.provisional_overlay = lambda closed, forming: []
@@ -56,9 +58,9 @@ def _with_fake(fake, body):
     try:
         return body()
     finally:
-        (mt5_provider._mt5, mt5_provider._candle, mt5_provider._split,
-         mt5_provider.analyze, mt5_provider.provisional_overlay,
-         mt5_provider.analyze_mtf) = saved
+        (mt5_provider._mt5, mt5_provider._candle, mt5_provider._candle_dict,
+         mt5_provider._split, mt5_provider.analyze,
+         mt5_provider.provisional_overlay, mt5_provider.analyze_mtf) = saved
 
 
 def test_one_session_for_the_whole_watchlist():

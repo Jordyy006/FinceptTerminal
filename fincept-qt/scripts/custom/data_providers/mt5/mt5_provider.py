@@ -233,6 +233,9 @@ def fetch_mtf_many(symbols: Sequence[str], timeframes: Sequence[str], count: int
                         "last_closed": closed[-1].timestamp if closed else None,
                         "analysis": analyze(closed) if closed else None,
                         "provisional": provisional_overlay(closed, forming),
+                        # Published on smc:candle so the monitor can build a
+                        # Validator context without another MT5 round trip.
+                        "candles": [_candle_dict(c) for c in closed],
                     }
                 out[symbol] = {"symbol": symbol, "as_of": _iso(as_of.timestamp()),
                                "timeframes": per_tf,

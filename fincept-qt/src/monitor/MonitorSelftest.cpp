@@ -4,6 +4,7 @@
 #include "monitor/MonitorCatalog.h"
 #include "monitor/MonitorEvent.h"
 #include "monitor/MonitorEventStore.h"
+#include "monitor/MonitorQualificationStore.h"
 #include "monitor/MonitorTypes.h"
 #include "monitor/MonitorWatchStore.h"
 
@@ -339,6 +340,92 @@ void test_event_store() {
     QFile::remove(path);
 }
 
+void test_qualification_store() {
+    const QString path = AppPaths::temp_file(
+        QStringLiteral("monitor-qual-selftest-%1.db").arg(unique_suffix()));
+    const QString connection = QStringLiteral("monitor-qual-selftest-%1").arg(unique_suffix());
+    const QString day = QDateTime::currentDateTimeUtc().date().toString(Qt::ISODate);
+    const QString qualification_id = QStringLiteral("qual-1");
+    QString job_id;
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        db.setDatabaseName(path);
+        const bool opened = db.open();
+        check("qualification sqlite opens", opened, db.lastError().text());
+        if (opened) {
+            check("qualification schema applies",
+                  MonitorQualificationStore::ensure_schema(db).is_ok());
+            MonitorQualificationStore store(db);
+            QJsonObject situation{
+                {QStringLiteral("qualification_id"), qualification_id},
+                {QStringLiteral("instrument"), QStringLiteral("V75")},
+                {QStringLiteral("scenario"), QStringLiteral("setup_formation")},
+                {QStringLiteral("direction"), QStringLiteral("bullish")},
+                {QStringLiteral("anchor"), QStringLiteral("2026-01-10T10:00:00Z")},
+                {QStringLiteral("event_ids"), QJsonArray::fromStringList({"a", "b"})},
+                {QStringLiteral("timeframes"), QJsonArray::fromStringList({"H4", "M15"})},
+                {QStringLiteral("context_hash"), QStringLiteral("hash1")},
+                {QStringLiteral("validator_verdict"), QStringLiteral("NOT_RUN")},
+                {QStringLiteral("mtf_verdict"), QStringLiteral("VALID")},
+                {QStringLiteral("checks"), QJsonArray()},
+                {QStringLiteral("blockers"), QJsonArray()},
+                {QStringLiteral("awaiting"), QJsonArray()},
+                {QStringLiteral("next_expected"), QJsonArray()}};
+            check("qualification inserted",
+                  store.upsert(situation, QStringLiteral("QUALIFYING"), QStringLiteral("detected"),
+                               QStringLiteral("trig-1"), QStringLiteral("setup_analysis"),
+                               {QStringLiteral("smc_analyst")})
+                      .is_ok());
+            check("first history row", store.history_count(qualification_id).value() == 1);
+            check("qualification validated",
+                  store.upsert(situation, QStringLiteral("VALIDATED"), QStringLiteral("checks pass"),
+                               QStringLiteral("trig-1"), QStringLiteral("setup_analysis"),
+                               {QStringLiteral("smc_analyst")})
+                      .is_ok());
+            check("second history row", store.history_count(qualification_id).value() == 2);
+            check("same state adds no history",
+                  store.upsert(situation, QStringLiteral("VALIDATED"), QStringLiteral("again"),
+                               QStringLiteral("trig-1"), QStringLiteral("setup_analysis"), {})
+                          .is_ok() &&
+                      store.history_count(qualification_id).value() == 2);
+            const auto first = store.reserve_job(qualification_id, QStringLiteral("trig-1"),
+                                                QStringLiteral("setup_analysis"),
+                                                {QStringLiteral("smc_analyst")});
+            check("job reserved", first.is_ok() && first.value().created);
+            job_id = first.value().id;
+            const auto second = store.reserve_job(qualification_id, QStringLiteral("trig-1"),
+                                                 QStringLiteral("setup_analysis"),
+                                                 {QStringLiteral("smc_analyst")});
+            check("same trigger is idempotent",
+                  second.is_ok() && !second.value().created && second.value().id == job_id);
+            const auto usage = store.usage_for(QStringLiteral("V75"));
+            check("usage counts the job",
+                  usage.is_ok() && usage.value().value(QStringLiteral("hour_count")).toInt() == 1);
+            check("budget recorded",
+                  store.record_budget(day, QStringLiteral("V75"), qualification_id, job_id, 100, 50)
+                      .is_ok());
+            const auto usage_after = store.usage_for(QStringLiteral("V75"));
+            check("usage sums tokens",
+                  usage_after.value().value(QStringLiteral("tokens_today")).toInt() == 150);
+        }
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(connection);
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        db.setDatabaseName(path);
+        if (db.open()) {
+            MonitorQualificationStore store(db);
+            check("qualification restored after reopen", store.recent(10).value().size() == 1);
+            check("history restored", store.history_count(qualification_id).value() == 2);
+            check("job restored", store.jobs(QStringLiteral("pending")).value().size() == 1);
+        }
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(connection);
+    QFile::remove(path);
+}
+
 } // namespace
 
 int run_monitor_selftest() {
@@ -348,6 +435,7 @@ int run_monitor_selftest() {
     test_reliability_helpers();
     test_watch_store();
     test_event_store();
+    test_qualification_store();
     std::printf("%d monitor check(s) failed\n", failures);
     return failures == 0 ? 0 : 1;
 }

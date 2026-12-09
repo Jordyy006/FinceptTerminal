@@ -1105,6 +1105,9 @@ set(STORAGE_SOURCES
     # Normalized SMC monitor events and their status history (P4.2).
     src/storage/sqlite/migrations/v068_monitor_events.cpp
     src/storage/repositories/MonitorEventRepository.cpp
+    # P4.3 qualifications, idempotent research jobs and budget ledger.
+    src/storage/sqlite/migrations/v069_monitor_qualifications.cpp
+    src/storage/repositories/MonitorQualificationRepository.cpp
     # Symbol system WP2: the local instrument index (repository, bundled seed, async service).
     src/storage/repositories/SymbolMasterRepository.cpp
     src/services/instruments/SymbolSeed.cpp
@@ -1375,6 +1378,8 @@ set(MONITOR_SOURCES
     src/monitor/MonitorEvent.cpp
     src/monitor/MonitorEventStore.cpp
     src/monitor/MonitorCoordinator.cpp
+    src/monitor/MonitorQualificationStore.cpp
+    src/monitor/MonitorQualificationService.cpp
     src/monitor/MonitorSelftest.cpp
 )
 
@@ -1556,6 +1561,8 @@ set(SERVICE_SOURCES
     src/services/agents/AgentService_Discovery.cpp
     src/services/agents/AgentService_Execution.cpp
     src/services/agents/AgentService_Workflows.cpp
+    # Headless AI Research workflow shared by the screen and the monitor.
+    src/services/agents/ResearchSessionRunner.cpp
     # Agent Workbench — local Claude Code / Codex CLI runs wired to the
     # terminal's MCP server; CodingAgentService is split, see its header.
     src/services/coding_agents/CodingAgentTypes.cpp
@@ -3799,7 +3806,11 @@ set_source_files_properties(
     src/monitor/MonitorEvent.cpp
     src/monitor/MonitorEventStore.cpp
     src/monitor/MonitorCoordinator.cpp
+    src/monitor/MonitorQualificationStore.cpp
+    src/monitor/MonitorQualificationService.cpp
     src/monitor/MonitorSelftest.cpp
+    # File-scope helpers (short_id, output_budget_for, has_json_object).
+    src/services/agents/ResearchSessionRunner.cpp
     src/ui/widgets/ScreenCommandBar.cpp
     src/ui/widgets/ScreenStatusBar.cpp
     # ui::FlowLayout / ui::KeySortProxy (file-scope helpers prefixed ksp_): kept out for the same reason.

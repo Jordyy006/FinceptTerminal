@@ -1043,3 +1043,164 @@ git diff --check             (avant P4.2.1)
 P4.2.1 est commité localement sur `main`, **non poussé** (aucune CI déclenchée).
 La revue précédente de `fed043b` est donc suivie d'un commit local
 supplémentaire, à pousser uniquement après autorisation.
+
+---
+
+# P4.3 - Autonomous AI Research Trigger (implémentation)
+
+## A. Audit initial
+
+- HEAD `a19923f` (P4.2.1), `main`, arbre propre, deux commits locaux non
+  poussés (`fed043b`, `a19923f`).
+- Migration courante : **v068** → v069 disponible.
+- `ResearchSessionRunner` : inexistant ; la boucle vivait dans
+  `AiResearchScreen.cpp`.
+- Sélection d'agents : `plan_research(context, agents=...)` et
+  `research-plan --agents` la supportent déjà ; `team_config` décrit les rounds.
+- `research_sessions` : `ResearchWorkspace` dans `research.db` (hors
+  `fincept.db`).
+- Profil LLM 4096 vs global 9999 : déjà corrigé en P3.13.4 (plafond explicite
+  par appel pour AI Research).
+- Agent Engine : dix rôles dans `agent_engine.ROLES` ; `COMPLETE_DEBATE_AGENTS`
+  = Bull, Bear, Red Team.
+
+## B. Décisions techniques
+
+1. **Sémantique en Python, orchestration en C++** : `monitor_qualification.py`
+   corrèle les événements, conduit la machine à états, choisit le profil et
+   applique la politique de coûts. Le C++ persiste, planifie et déclenche.
+2. **Aucun second Agent Engine** : `ResearchSessionRunner` exécute la même
+   boucle (context, plan, LlmService par agent, evaluate, workspace) sans
+   widget. `AiResearchScreen` est désormais une vue au-dessus d'une instance.
+3. **Un seul processus Python par cycle** : la qualification de tous les
+   instruments part dans un unique `analyst.py monitor-qualify`.
+4. **Pas de fan-out MT5** : le batch `--mtf-batch` publie aussi les bougies déjà
+   lues, ce qui permet de construire le Market Context (SMC/MTF/Validator)
+   dans le même processus de qualification, sans second aller-retour MT5.
+5. **Rapports antérieurs** : `plan_research(..., prior=...)` reste la source ;
+   un profil partiel n'est jamais présenté comme un débat complet
+   (`complete_debate = false` sauf si Bull, Bear et Red Team sont présents).
+
+## C. Fichiers
+
+**Créés**
+```
+fincept-qt/scripts/custom/ai_agents/monitor_qualification.py
+fincept-qt/scripts/custom/tests/test_monitor_qualification.py
+fincept-qt/src/services/agents/ResearchSessionRunner.h/.cpp
+fincept-qt/src/monitor/MonitorQualificationStore.h/.cpp
+fincept-qt/src/monitor/MonitorQualificationService.h/.cpp
+fincept-qt/src/storage/repositories/MonitorQualificationRepository.h/.cpp
+fincept-qt/src/storage/sqlite/migrations/v069_monitor_qualifications.cpp
+```
+**Modifiés**
+```
+scripts/custom/analyst.py                      (monitor-qualify)
+scripts/custom/ai_agents/monitor_events.py     (candles, sweep transitions, métrique renommée)
+scripts/custom/data_providers/mt5/mt5_provider.py (--mtf-batch + bougies)
+tests/test_mt5_batch.py, test_monitor_events.py, test_monitor_guard.py
+src/screens/ai_research/AiResearchScreen.h/.cpp  (vue mince)
+src/monitor/MonitorCoordinator.h/.cpp            (F1-F8, P4.2.1)
+src/monitor/MonitorEventStore.cpp, MonitorSchema.h, MonitorSelftest.cpp
+src/monitor/MonitorTypes.h/.cpp
+src/datahub/Mt5Producer.cpp
+src/storage/repositories/MonitorEventRepository.h/.cpp
+src/storage/sqlite/migrations/MigrationRunner.h
+src/app/main.cpp, LegacyRootAdoption.cpp
+CMakeLists.txt, .github/workflows/build-cpp.yml
+```
+
+## D. Qualifications et machine à états
+
+États : `DETECTED → QUALIFYING → AWAITING_CONFIRMATION → VALIDATED →
+AI_RESEARCH_PENDING → AI_RESEARCH_RUNNING → COMPLETED`, plus `IGNORED`,
+`EXPIRED`, `INVALIDATED`, `BLOCKED`, `ERROR`.
+Transitions centralisées (`TRANSITIONS`) : `COMPLETED` est terminal, une
+transition incohérente lève une erreur. Chaque transition porte `from`, `to`,
+`reason`, `at` UTC et est persistée dans `monitor_qualification_history`.
+
+Corrélation : tous les événements d'un instrument forment **une** situation.
+La direction est un vote pondéré par priorité sur les événements analytiques
+(les événements de contrôle ne votent pas pour la direction qu'ils
+invalident). Un désaccord directionnel, une chronologie M5 < M15, des données
+stale ou un verdict MTF `REJECT` bloquent. `CAUTION` n'est jamais promu.
+
+Verdicts : `validator` est lu au bon endroit (`smc.validator`), `NOT_RUN` n'est
+jamais présenté comme VALID ; si le Validator n'a pas tourné (pas de spec), le
+verdict MTF hiérarchique sert de garde déterministe, et `CAUTION` reste
+non validant.
+
+## E. Profils de recherche
+
+`structural_analysis`, `setup_analysis`, `execution_analysis`,
+`contradiction_analysis`, `invalidation_analysis`, `full_market_debate`.
+Les agents proviennent de `agent_engine.ROLES` (testé). `complete_debate` est
+vrai seulement si Bull, Bear et Red Team sont dans le profil.
+
+## F. Politique de coûts
+
+Valeurs proposées par défaut (non définitives, documentées dans
+`DEFAULT_POLICY`) : 2 recherches/instrument/heure, 6/jour, 1 session
+simultanée, cooldown 900 s par instrument et 300 s par profil, 60 000 tokens
+par recherche, 200 000/jour. **Recherche automatique désactivée par défaut**
+(`global_automatic_research_enabled = false`, persisté dans
+`monitor.automatic_research_enabled`). Les seuils numériques sont surchargeables
+par les réglages `monitor.*`. Le budget de tokens par appel reste celui de
+`LlmService` + `FINCEPT_AI_RESEARCH_TOKEN_POLICY`.
+
+Déduplication : `trigger_key = sha1(instrument | qualification_id | profil |
+fingerprint matériel)` où le fingerprint contient les événements sources, le
+`context_hash`, le verdict Validator et la direction. Une nouvelle bougie sans
+nouvel événement ne change pas la clé ; `monitor_research_job.trigger_key` est
+`UNIQUE`, donc un redémarrage ne peut pas créer un second job.
+
+## G. Persistance (v069)
+
+`monitor_qualification` (état, preuves, checks, blockers, profil, agents),
+`monitor_qualification_history` (transitions), `monitor_research_job`
+(idempotent par `trigger_key`, session research.db, tokens, erreur),
+`monitor_budget_ledger` (tokens réellement rapportés). Les politiques restent
+dans `SettingsRepository` (`monitor.*`) : aucune table redondante.
+
+## H. Dispatcher et reprise
+
+`MonitorQualificationService` (singleton, thread principal, timer 60 s) :
+un cycle batché → upsert des qualifications → pour chaque décision autorisée,
+réservation d'un job idempotent → `ResearchSessionRunner` headless, **une
+recherche à la fois**. Au démarrage, les jobs `running` deviennent
+`interrupted` (jamais rejoués automatiquement) ; un job `pending` ne repart
+qu'après une nouvelle qualification encore VALIDATED. Les tokens rapportés
+alimentent le ledger ; une lecture d'usage en erreur invalide la décision
+(elle ne vaut jamais zéro). `automaticResearchEnabled()` est faux par défaut.
+
+## I. Tests et résultats
+
+Python : `test_monitor_qualification.py` **29 tests** (corrélation, direction,
+chronologie, stale, provisoire, marqueur absent, Validator REJECT/CAUTION,
+LEVEL_BREACH vs HTF, contradiction, invalidation, context réel depuis bougies,
+isolation d'erreur, quotas, cooldowns, dédup, profils, terminalité).
+`test_monitor_events.py` 11, `test_monitor_guard.py` 6, `test_mt5_batch.py` 2.
+**Suite complète : 287 tests verts (20 suites).**
+
+C++ : `--selftest-monitor` étendu (store de qualification, historique,
+idempotence des jobs, usage, ledger, reprise) mais **non compilé et non
+exécuté** : consigne explicite, aucun outil de build local. CI **non lancée**.
+
+## J. Limites restantes
+
+- Le C++ de P4.3 n'est pas validé par compilation ; les self-tests attendent
+  P4.6/CI.
+- La recette DeepSeek V4.1 Flash reste à faire.
+- Un cycle de qualification avec Market Context par instrument peut être long
+  si beaucoup d'instruments ont des événements ; la cadence de 60 s et la
+  limite de watchlist (50) bornent, mais un timeout `PythonRunner` reste
+  possible sur une très grande liste.
+- `provider`/`model` des jobs ne sont pas encore renseignés dans le ledger ;
+  seuls les tokens rapportés le sont.
+- Le dashboard P4.4 n'existe pas : les signaux sont exposés, pas affichés.
+
+## K. État du commit local
+
+P4.3 est commité localement sur `main`, **non poussé** : aucun workflow
+distant n'est déclenché par ce commit. Il s'ajoute aux deux commits locaux
+antérieurs.

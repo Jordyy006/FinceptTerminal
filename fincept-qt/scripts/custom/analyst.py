@@ -57,6 +57,7 @@ from performance import performance  # noqa: E402
 from replay import candle_from_dict, session_from_payload  # noqa: E402
 from research_team import parse_agent_json, plan_research, team_config  # noqa: E402
 from monitor_events import process_batch as process_monitor_events  # noqa: E402
+from monitor_qualification import qualify as qualify_monitor  # noqa: E402
 from research_workspace import ResearchWorkspace, default_path as workspace_default_path  # noqa: E402
 from risk import RiskLimits, check_limits, size_position  # noqa: E402
 from scanner import ScanFilters, scan  # noqa: E402
@@ -84,6 +85,7 @@ COMMANDS = {
     "research-validate": "validate one agent report against the context and run the deterministic Red Team",
     "research-evaluate": "context + raw agent answers -> validation, Red Team, DecisionReport (host contract)",
     "monitor-events": "normalize SMC/MTF payloads into deduplicated monitor events (one batch per cycle)",
+    "monitor-qualify": "correlate persisted events into qualifications and decide research eligibility (no LLM)",
     "workspace": "research sessions: start, save, list, get, cancel, rerun",
     "kb-import": "persist journal entries in the FTS5 knowledge base",
     "kb-query": "ranked full-text search over the knowledge base",
@@ -420,6 +422,15 @@ def cmd_monitor_events(args) -> dict:
     return process_monitor_events(_read_payload(args.data))
 
 
+def cmd_monitor_qualify(args) -> dict:
+    """Persisted events -> correlated qualifications (no LLM, no dispatch)."""
+    payload = _read_payload(args.data)
+    if not isinstance(payload, dict):
+        raise ValueError("--data must be {instruments: [...], policy: {...}}")
+    return qualify_monitor(payload.get("instruments") or [],
+                          policy=payload.get("policy"), now=payload.get("now"))
+
+
 def _report_diagnostic(entry: dict) -> dict:
     """Validation result + why it failed, with a bounded raw excerpt.
 
@@ -676,6 +687,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--data", required=True,
                    help="{instruments: [{symbol, category, mtf, provisional}]} JSON (- stdin, @file)")
     p.set_defaults(func=cmd_monitor_events)
+
+    p = sub.add_parser("monitor-qualify", help=COMMANDS["monitor-qualify"])
+    p.add_argument("--data", required=True,
+                   help="{instruments: [{symbol, events, context}], policy} JSON (- stdin, @file)")
+    p.set_defaults(func=cmd_monitor_qualify)
 
     p = sub.add_parser("workspace", help=COMMANDS["workspace"])
     p.add_argument("--action", required=True,
