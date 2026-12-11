@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Fincept Quant Intelligence - architecture et plan",
+    "output": ".archify/architecture-fincept-qi-20261211-120000/fincept-quant-intelligence.html",
+    "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "trader", "type": "external", "label": "Trader", "sublabel": "terminal" },
+    { "id": "screens", "type": "frontend", "label": "Ecrans Qt", "sublabel": "AI Research · Monitor" },
+    { "id": "datahub", "type": "messagebus", "label": "DataHub", "sublabel": "pub/sub interne" },
+    { "id": "mt5producer", "type": "backend", "label": "MT5 Producer", "sublabel": "marche, lecture seule" },
+    { "id": "monitor", "type": "backend", "label": "Monitor", "sublabel": "P4.1 · evenements" },
+    { "id": "qualification", "type": "backend", "label": "Qualification", "sublabel": "P4.3 · quotas, jobs" },
+    { "id": "runner", "type": "backend", "label": "Research Runner", "sublabel": "10 agents headless" },
+    { "id": "agents", "type": "backend", "label": "Agent Engine", "sublabel": "Red Team · synthese" },
+    { "id": "llm", "type": "backend", "label": "LlmService", "sublabel": "ModelRouter" },
+    { "id": "sqlite", "type": "database", "label": "SQLite", "sublabel": "fincept.db · research.db" },
+    { "id": "smc", "type": "backend", "label": "SMC engine", "sublabel": "smc · mtf · validator" },
+    { "id": "mt5", "type": "external", "label": "MetaTrader 5", "sublabel": "lecture seule" },
+    { "id": "provider", "type": "external", "label": "Provider LLM", "sublabel": "OpenRouter" }
+  ],
+  "connections": [
+    { "id": "operate", "from": "trader", "to": "screens", "label": "pilote" },
+    { "id": "controls", "from": "screens", "to": "monitor", "label": "start/pause", "variant": "emphasis" },
+    { "id": "manual-run", "from": "screens", "to": "runner", "label": "run manuel" },
+    { "id": "mt5-read", "from": "mt5producer", "to": "mt5", "label": "lecture", "variant": "security" },
+    { "id": "publish", "from": "mt5producer", "to": "datahub", "label": "topics smc:*" },
+    { "id": "analyze", "from": "mt5producer", "to": "smc", "label": "analyze/mtf" },
+    { "id": "snapshots", "from": "datahub", "to": "monitor", "label": "snapshots" },
+    { "id": "events", "from": "monitor", "to": "qualification", "label": "evenements" },
+    { "id": "dispatch", "from": "qualification", "to": "runner", "label": "valide", "variant": "emphasis" },
+    { "id": "prompts", "from": "runner", "to": "agents", "label": "prompts" },
+    { "id": "model", "from": "agents", "to": "llm", "label": "chat" },
+    { "id": "https", "from": "llm", "to": "provider", "label": "HTTPS" },
+    { "id": "persist", "from": "monitor", "to": "sqlite", "label": "etat" },
+    { "id": "sessions", "from": "runner", "to": "sqlite", "label": "sessions" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Plan suivi",
+      "items": [
+        "Phase 1 - Trading core (MT5, SMC, risque, journal)",
+        "Phase 2 - Quant research (backtest, walk-forward, Monte Carlo)",
+        "Phase 3 - AI Intelligence (10 agents, contexte, workspace)",
+        "Phase 4 - Autonomous monitoring P4.1 a P4.5",
+        "P4.6 - validation integree",
+        "SMC-02A - audit forensique du moteur",
+        "SMC-02B - corrections, en cours"
+      ] },
+    { "dot": "emerald", "title": "Etat verifie",
+      "items": [
+        "Build Windows x64 vert, self-tests et 126 suites C++",
+        "311 tests Python verts (22 suites)",
+        "02B-1a additif commite sur smc-02b1",
+        "Neutralite legacy prouvee par hash : mono-TF et MTF (939 cutoffs)"
+      ] },
+    { "dot": "rose", "title": "Garde-fous",
+      "items": [
+        "MT5 strictement en lecture seule",
+        "Aucun ordre de trading depuis les agents",
+        "Validator deterministe, jamais modifie par le LLM",
+        "Recherche automatique desactivee par defaut",
+        "Notifications P4.5 persistantes, canaux externes desactives par defaut"
+      ] }
+  ]
+}
