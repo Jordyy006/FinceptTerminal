@@ -21,3 +21,51 @@ REJECT with its cause.
 ## 2026-12-11 - MS-2
 
 Deferred to 02B-2. No reclassification.
+
+## 2026-12-11 - D-4 (extension): VALID -> CAUTION downgrades from 02B-1b
+
+**Approved.** Under 02B-1b, the Validator in strict zone mode may downgrade a
+setup from VALID to CAUTION when a zone required by the spec (`require.zone`:
+`order_block` or `fvg`) is present only as invalidated zones. An invalidated
+zone no longer counts as present; the setup is then missing a requirement, not
+blocked.
+
+**Not covered:**
+- any new REJECT (still governed by D-4 option B, with listing);
+- any change to `invalidate` rules, or any zone-based blocker (no REJECT is
+  created by zone state);
+- any CAUTION -> REJECT change;
+- FVG zones, which are unchanged in 02B-1b.
+
+**Implementation constraint:** the Validator's `invalidate` checks keep reading
+the legacy zone lists in 02B-1b. Filtering invalidated zones there could
+*remove* a REJECT, which neither this extension nor D-5 covers.
+
+**Traceability (required in the 02B-1b report):** every VALID -> CAUTION
+downgrade, with timestamp, symbol, timeframe, spec name, and the zone(s) that
+became invalidated.
+
+## 2026-12-11 - D-5: MTF zone state in 02B-1b (strict mode)
+
+**Approved, in writing, as a consequence of removing invalidated zones.**
+Under `zone_mode="strict"`, the MTF zone checks (availability, interaction,
+rejection) consider only zones not invalidated by `zone_lifecycle`. Because the
+interaction check tests the last active zone, a setup may change status:
+- VALID -> CAUTION downgrades: approved (already in the D-4 extension);
+- CAUTION -> VALID upgrades (gains): approved only when the upgrade is
+  attributable to an invalidated zone that was removed and whose previous
+  interaction was on that zone. Every upgrade is listed, with its cause.
+
+**Not covered:** upgrades caused by any other change; REJECT creation; changes
+to alignment, bias, structure, or thresholds; any merge or deployment.
+
+**Scope notes:**
+- FVG zones pass through unchanged: `zone_lifecycle` covers order blocks only.
+- Zone identity is matched by `(direction, created_index)`; an unmatched legacy
+  zone is an error, not silently kept.
+- The legacy zone order is preserved (no sort by `origin_index`).
+- Zone counters keep their legacy meaning in 02B-1b.
+
+**Gate:** no merge until the 5-timeframe measurement is complete and every
+verdict change is listed and attributed. Any change not attributable to
+invalidated-zone removal stops the step.
