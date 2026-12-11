@@ -103,7 +103,7 @@ jobs:
                    tests/test_intel_hub.py tests/test_workspace.py \
                    tests/test_research_workflow.py tests/test_mt5_batch.py \
                    tests/test_monitor_events.py tests/test_monitor_qualification.py \
-                   tests/test_monitor_guard.py; do
+                   tests/test_smc_lifecycle.py tests/test_monitor_guard.py; do
             echo "===== $t ====="
             "$PY" "$t"
           done

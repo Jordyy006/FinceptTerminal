@@ -14,9 +14,25 @@ if str(ROOT / "trading_engines" / "smc") not in sys.path:
     sys.path.insert(0, str(ROOT / "trading_engines" / "smc"))
 
 from _harness import run  # noqa: E402
-from test_smc_contract import S2, series  # noqa: E402
 
 from smc import Candle, analyze, market_structure, order_blocks  # noqa: E402
+
+# Self-contained fixtures: this file must run in a clean checkout without
+# test_smc_contract.py (which is not committed).
+S1 = [1.0, 1.1, 1.05, 1.15, 1.1, 1.2, 1.15, 1.5]
+S2 = S1 + [1.4, 1.45, 1.35, 1.4, 0.9, 0.95]
+
+
+def series(prices):
+    out = []
+    for i, price in enumerate(prices):
+        previous = prices[i - 1] if i else price
+        direction = 1 if price >= previous else -1
+        open_ = price - direction * 0.0002
+        out.append(Candle("EURUSD", "M5", f"2026-01-01T{10 + i // 60:02d}:{i % 60:02d}:00Z",
+                          open_, max(open_, price) + 0.0005,
+                          min(open_, price) - 0.0005, price))
+    return out
 from smc_lifecycle import (  # noqa: E402
     UniqueOrderBlock, unique_order_blocks, visible_at, zone_lifecycle,
 )
