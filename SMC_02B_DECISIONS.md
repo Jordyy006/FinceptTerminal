@@ -69,3 +69,11 @@ to alignment, bias, structure, or thresholds; any merge or deployment.
 **Gate:** no merge until the 5-timeframe measurement is complete and every
 verdict change is listed and attributed. Any change not attributable to
 invalidated-zone removal stops the step.
+
+## 2026-12-12 - D-6: execution limit
+
+**Approved by the decider's written instruction.** No code path able to send,
+size or trigger an order before (a) the end of phase E and (b) the dated freeze
+of PRE-FNCPT-001 (commit a9d0b11). Phase G is mapping and specification only;
+the risk module may exist as non-executing code. The four execution modes are
+not confirmed by this entry.
