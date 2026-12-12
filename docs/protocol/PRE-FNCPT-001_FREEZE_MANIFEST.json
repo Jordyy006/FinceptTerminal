@@ -1,0 +1,27 @@
+{
+  "generated_utc": "2026-12-12T12:56:59.433245Z",
+  "status": "FROZEN 2026-12-12 - signed by the decider's written instruction",
+  "rule": "sha256 of the file bytes",
+  "files": {
+    "PRE-FNCPT-001_FINAL.md": {
+      "sha256": "98d054ecf294f3e57b966e2b8acf51129b4999c406f13916100c8241223787d6",
+      "bytes": 5433,
+      "path": "C:\\Users\\Jordy\\Documents\\Production_Claude\\FinceptTerminal\\docs\\protocol\\PRE-FNCPT-001_FINAL.md"
+    },
+    "PRE-FNCPT-001_F2B_RESULTS.md": {
+      "sha256": "87fbcea5a6c97b3c00bd00c605aeea270cfdaeb54ce3ec78415249b45c521118",
+      "bytes": 3500,
+      "path": "C:\\Users\\Jordy\\Documents\\Production_Claude\\FinceptTerminal\\docs\\protocol\\PRE-FNCPT-001_F2B_RESULTS.md"
+    },
+    "account_and_instrument_specs.json": {
+      "sha256": "1276ec214632cdbffaf102860088c59d5acc58f6c34ca488b76c5bb9fa28fcfd",
+      "bytes": 3245,
+      "path": "C:\\Users\\Jordy\\Documents\\Production_Claude\\FinceptTerminal\\docs\\protocol\\account_and_instrument_specs.json"
+    },
+    "PRE-FNCPT-001_CALIBRATION_FREQUENCY.json": {
+      "sha256": "11b2183d0e9fdd3a04368de6a3a886df161a5b8759eeeff275aa992e39a3dbe2",
+      "bytes": 2518,
+      "path": "C:\\Users\\Jordy\\Documents\\Production_Claude\\FinceptTerminal\\docs\\protocol\\PRE-FNCPT-001_CALIBRATION_FREQUENCY.json"
+    }
+  }
+}

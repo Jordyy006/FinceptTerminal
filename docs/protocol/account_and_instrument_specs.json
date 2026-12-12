@@ -1,0 +1,42 @@
+{
+  "read_utc": "2026-12-12",
+  "source": "MT5 terminal via mt5_account_specs.py (read-only, no symbol_select, no order)",
+  "account": {
+    "company": "Deriv.com Limited",
+    "server": "Deriv-Demo",
+    "login": 6403669,
+    "currency": "USD",
+    "leverage": 1000,
+    "trade_mode": 0,
+    "mode": "demo"
+  },
+  "commission_inference": "The API fields read do not name the account type. Spreads are non-zero (V75 1472 pts, EURUSD 15 pts, XAUUSD 59 pts), so this is not the Zero Spread account; per Deriv documentation Standard/Financial/Swap-Free accounts charge zero commission. Recorded as an inference, not a read field.",
+  "swap_note": "swap_mode 1 = points, per lot and per day; a swap applies only when a trade crosses rollover. Horizon is 5 h.",
+  "symbols": [
+    {"name": "XAUUSD", "point": 0.01, "spread": 59, "swap_long": -45, "swap_short": 20},
+    {"name": "AUDUSD", "point": 0.00001, "spread": 7, "swap_long": -1.22, "swap_short": -4.3},
+    {"name": "EURUSD", "point": 0.00001, "spread": 15, "swap_long": -11.44, "swap_short": -2.64},
+    {"name": "GBPUSD", "point": 0.00001, "spread": 17, "swap_long": -8.77, "swap_short": -8.77},
+    {"name": "NZDUSD", "point": 0.00001, "spread": 50, "swap_long": -4.36, "swap_short": -0.18},
+    {"name": "USDCAD", "point": 0.00001, "spread": 10, "swap_long": 0.83, "swap_short": -12.74},
+    {"name": "USDCHF", "point": 0.00001, "spread": 6, "swap_long": 5.63, "swap_short": -14.78},
+    {"name": "USDJPY", "point": 0.001, "spread": 9, "swap_long": 5, "swap_short": -20.19},
+    {"name": "USDCNH", "point": 0.00001, "spread": 200, "swap_long": 19.17, "swap_short": -84.7},
+    {"name": "USDSEK", "point": 0.00001, "spread": 746, "swap_long": -0.56, "swap_short": -124.86},
+    {"name": "Step Index", "point": 0.1, "spread": 1, "swap_long": -1, "swap_short": -1},
+    {"name": "Boom 500 Index", "point": 0.001, "spread": 538, "swap_long": -23, "swap_short": -23},
+    {"name": "Crash 500 Index", "point": 0.001, "spread": 325, "swap_long": -46, "swap_short": -46},
+    {"name": "Volatility 10 Index", "point": 0.001, "spread": 188, "swap_long": -1, "swap_short": -1},
+    {"name": "Volatility 25 Index", "point": 0.001, "spread": 331, "swap_long": -2.5, "swap_short": -2.5},
+    {"name": "Volatility 50 Index", "point": 0.0001, "spread": 264, "swap_long": -5, "swap_short": -5},
+    {"name": "Volatility 75 Index", "point": 0.01, "spread": 1472, "swap_long": -7.5, "swap_short": -7.5},
+    {"name": "Volatility 100 Index", "point": 0.01, "spread": 27, "swap_long": -10, "swap_short": -10},
+    {"name": "Volatility 10 (1s) Index", "point": 0.01, "spread": 38, "swap_long": -1, "swap_short": -1},
+    {"name": "Volatility 75 (1s) Index", "point": 0.01, "spread": 87, "swap_long": -7.5, "swap_short": -7.5},
+    {"name": "Jump 10 Index", "point": 0.01, "spread": 299, "swap_long": -2, "swap_short": -2},
+    {"name": "Jump 25 Index", "point": 0.01, "spread": 1131, "swap_long": -4, "swap_short": -4},
+    {"name": "Jump 50 Index", "point": 0.01, "spread": 1241, "swap_long": -7, "swap_short": -7},
+    {"name": "Jump 75 Index", "point": 0.01, "spread": 141, "swap_long": -10, "swap_short": -10},
+    {"name": "AAL.OQ", "point": 0.01, "spread": 2, "swap_long": -7.33, "swap_short": 0}
+  ]
+}
