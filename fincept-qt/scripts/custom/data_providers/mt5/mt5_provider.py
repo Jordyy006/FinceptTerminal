@@ -277,6 +277,38 @@ def _symbol_row(s) -> dict:
     }
 
 
+def server_offset_minutes(server_epoch_s: float, utc_now_epoch_s: float) -> float:
+    """MT5 server clock minus UTC in minutes, from epoch seconds.
+
+    Measured at poll time from a tick server time against the local UTC
+    clock. Never assumed and never applied globally: brokers differ
+    (Deriv measured 0 on 2026-12-10 for that terminal/date only).
+    """
+    return (float(server_epoch_s) - float(utc_now_epoch_s)) / 60.0
+
+
+def _server_offset(mt5) -> dict:
+    """Best-effort offset from the first visible symbol tick (read-only).
+
+    Returns {} when no tick is available. Never raises, never calls
+    symbol_select (invisible symbols stay refused by design).
+    """
+    try:
+        for s in mt5.symbols_get(group="*") or []:
+            if not bool(_sg(s, "visible", False)):
+                continue
+            tick = mt5.symbol_info_tick(_sg(s, "name", ""))
+            t = _sg(tick, "time", 0) if tick is not None else 0
+            if t:
+                return {"server_offset_min": server_offset_minutes(
+                            t, datetime.now(timezone.utc).timestamp()),
+                        "server_time_utc": _iso(t)}
+            break
+    except Exception:
+        return {}
+    return {}
+
+
 def symbols(group: str = "*", visible_only: bool = False) -> dict:
     """Full MT5 instrument catalog of the connected server (read-only).
 
@@ -293,7 +325,8 @@ def symbols(group: str = "*", visible_only: bool = False) -> dict:
                    if not visible_only or bool(_sg(s, "visible", False))]
         catalog.sort(key=lambda row: row["name"])
         return {"count": len(catalog), "group": group, "visible_only": visible_only,
-                "as_of": _iso(datetime.now(timezone.utc).timestamp()), "symbols": catalog}
+                "as_of": _iso(datetime.now(timezone.utc).timestamp()), "symbols": catalog,
+                **_server_offset(mt5)}
     finally:
         mt5.shutdown()
 

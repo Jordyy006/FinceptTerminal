@@ -1,0 +1,68 @@
+"""MT5 server-clock offset: pure function + symbols() payload (fake MT5).
+
+The offset is measured, never assumed: brokers differ (Deriv measured 0 on
+2026-12-10 for that terminal/date only — no global offset may be applied).
+No real candles are read here.
+"""
+
+import sys
+import time
+import types
+
+from _harness import ROOT
+
+sys.path.insert(0, str(ROOT / "data_providers" / "mt5"))
+import mt5_provider  # noqa: E402
+
+failures = []
+
+
+def check(name, ok):
+    print(("ok   " if ok else "FAIL ") + name)
+    if not ok:
+        failures.append(name)
+
+
+now = 1_700_000_000.0
+check("offset +120 min", mt5_provider.server_offset_minutes(now + 7200, now) == 120.0)
+check("offset 0", mt5_provider.server_offset_minutes(now, now) == 0.0)
+check("offset -30 min", mt5_provider.server_offset_minutes(now - 1800, now) == -30.0)
+
+
+class FakeMt5:
+    def __init__(self, tick_time):
+        self.tick_time = tick_time
+
+    def initialize(self):
+        return True
+
+    def shutdown(self):
+        return None
+
+    def last_error(self):
+        return (0, "ok")
+
+    def symbols_get(self, group="*"):
+        return [types.SimpleNamespace(name="EURUSD", visible=True)]
+
+    def symbol_info_tick(self, symbol):
+        if self.tick_time is None:
+            return None
+        return types.SimpleNamespace(time=self.tick_time)
+
+
+saved = mt5_provider._mt5
+try:
+    mt5_provider._mt5 = lambda: FakeMt5(int(time.time()) + 60)
+    out = mt5_provider.symbols()
+    check("symbols() measures offset (~+1 min)",
+          "server_offset_min" in out and abs(out["server_offset_min"] - 1.0) < 0.05)
+    check("symbols() reports server_time_utc", "server_time_utc" in out)
+    mt5_provider._mt5 = lambda: FakeMt5(None)
+    out2 = mt5_provider.symbols()
+    check("no tick -> no offset key, no exception", "server_offset_min" not in out2)
+finally:
+    mt5_provider._mt5 = saved
+
+print(f"{len(failures)} failure(s)")
+raise SystemExit(1 if failures else 0)
