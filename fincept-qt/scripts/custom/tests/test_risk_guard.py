@@ -111,5 +111,31 @@ check("peak below equity refused", res["ok"] is False and "incoherent" in res["r
 res = check_limits({"equity": -5.0, "peak_equity": 100.0}, limits)
 check("negative equity refused", res["ok"] is False)
 
+for kwargs, name in [
+    ({"max_risk_pct": "1"}, "string max_risk_pct refused by validate_limits"),
+    ({"max_open_positions": 1.5}, "float max_open_positions refused by validate_limits"),
+    ({"max_open_positions": True}, "bool max_open_positions refused by validate_limits"),
+]:
+    try:
+        validate_limits(RiskLimits(**kwargs))
+        check(name, False)
+    except ValueError:
+        check(name, True)
+
+typed_cases = [
+    ({"equity": "10000", "peak_equity": 10000.0}, 0.0, "string equity refused"),
+    ({"equity": 10000.0, "peak_equity": 10000.0}, True, "bool new_risk refused"),
+    ({"equity": 10000.0, "peak_equity": 10000.0, "consecutive_losses": -1}, 0.0,
+     "negative consecutive_losses refused"),
+    ({"equity": 10000.0, "peak_equity": 10000.0, "open_positions": -1}, 0.0,
+     "negative open_positions refused"),
+    ({"equity": 10000.0, "peak_equity": 10000.0, "open_positions": 1.5}, 0.0,
+     "fractional open_positions refused"),
+    ({"equity": 10000.0, "peak_equity": 10000.0}, -1.0, "negative new_risk refused"),
+]
+for st, nr, name in typed_cases:
+    res = check_limits(st, limits, new_risk=nr)
+    check(name, res["ok"] is False)
+
 print(f"{len(failures)} failure(s)")
 raise SystemExit(1 if failures else 0)

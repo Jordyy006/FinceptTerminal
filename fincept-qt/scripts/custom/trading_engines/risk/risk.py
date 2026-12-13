@@ -63,25 +63,42 @@ def size_position(equity: float, entry: float, stop: float, limits: RiskLimits,
 def check_limits(state: dict, limits: RiskLimits, new_risk: float = 0.0) -> dict:
     """state: {equity, peak_equity, daily_pnl, consecutive_losses, open_positions}.
 
-    Fail-closed: non-finite numbers or an incoherent account state
-    (negative equity/peak, or peak below current equity) refuse the trade.
+    Fail-closed: untyped values (bool/str/non-numeric are not accepted as
+    financial data), non-finite numbers, negative or non-integer counters,
+    negative new_risk, or an incoherent account state refuse the trade.
+    All fields are type-checked before any comparison.
     """
-    try:
-        equity = float(state.get("equity", 0.0))
-        peak = float(state.get("peak_equity", equity))
-        daily_pnl = float(state.get("daily_pnl", 0.0))
-        consec = float(state.get("consecutive_losses", 0))
-        open_pos = float(state.get("open_positions", 0))
-        new_risk_f = float(new_risk)
-    except (TypeError, ValueError):
-        _log.error("check_limits refused: non-numeric account state %r", state)
-        return {"ok": False, "reason": "non-numeric account state"}
+    raw_equity = state.get("equity", 0.0)
+    raw_peak = state.get("peak_equity", raw_equity)
+    raw_daily = state.get("daily_pnl", 0.0)
+    raw_consec = state.get("consecutive_losses", 0)
+    raw_open = state.get("open_positions", 0)
+    typed = (raw_equity, raw_peak, raw_daily, raw_consec, raw_open, new_risk)
+    if any(isinstance(v, bool) or isinstance(v, str)
+           or not isinstance(v, (int, float)) for v in typed):
+        _log.error("check_limits refused: untyped account state %r new_risk=%r",
+                   state, new_risk)
+        return {"ok": False, "reason": "untyped account state"}
+    equity = float(raw_equity)
+    peak = float(raw_peak)
+    daily_pnl = float(raw_daily)
+    consec = float(raw_consec)
+    open_pos = float(raw_open)
+    new_risk_f = float(new_risk)
     if not all(math.isfinite(v) for v in
                (equity, peak, daily_pnl, consec, open_pos, new_risk_f)):
         _log.error("check_limits refused: non-finite account state "
                    "(equity=%r peak=%r daily_pnl=%r new_risk=%r)",
                    equity, peak, daily_pnl, new_risk_f)
         return {"ok": False, "reason": "non-finite account state"}
+    if consec < 0 or open_pos < 0 or not consec.is_integer() \
+            or not open_pos.is_integer():
+        _log.error("check_limits refused: invalid counters "
+                   "(consecutive_losses=%r open_positions=%r)", raw_consec, raw_open)
+        return {"ok": False, "reason": "invalid counters in account state"}
+    if new_risk_f < 0:
+        _log.error("check_limits refused: negative new_risk=%r", new_risk_f)
+        return {"ok": False, "reason": "negative new risk"}
     if equity < 0 or peak < 0 or peak < equity:
         _log.error("check_limits refused: incoherent account state "
                    "(equity=%r peak_equity=%r)", equity, peak)
@@ -103,22 +120,39 @@ def check_limits(state: dict, limits: RiskLimits, new_risk: float = 0.0) -> dict
 
 
 def validate_limits(limits: RiskLimits) -> None:
-    """Refuse incomplete/invalid risk parameters at startup (fail fast)."""
+    """Refuse incomplete/invalid risk parameters at startup (fail fast).
+
+    Typed first: bool/str/non-numeric and non-integer counters are refused
+    before any comparison runs.
+    """
     problems = []
+
+    def _is_number(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    def _is_int(value):
+        return isinstance(value, int) and not isinstance(value, bool)
+
     for field_name in ("max_risk_pct", "max_daily_loss_pct", "max_drawdown_pct", "min_rr"):
-        if not math.isfinite(getattr(limits, field_name)):
+        value = getattr(limits, field_name)
+        if not _is_number(value):
+            problems.append(f"{field_name} must be a number")
+        elif not math.isfinite(value):
             problems.append(f"{field_name} must be finite")
-    if not limits.max_risk_pct > 0:
+    for field_name in ("max_consecutive_losses", "max_open_positions"):
+        if not _is_int(getattr(limits, field_name)):
+            problems.append(f"{field_name} must be an integer")
+    if _is_number(limits.max_risk_pct) and not limits.max_risk_pct > 0:
         problems.append("max_risk_pct must be > 0")
-    if not limits.max_daily_loss_pct > 0:
+    if _is_number(limits.max_daily_loss_pct) and not limits.max_daily_loss_pct > 0:
         problems.append("max_daily_loss_pct must be > 0")
-    if not limits.max_drawdown_pct > 0:
+    if _is_number(limits.max_drawdown_pct) and not limits.max_drawdown_pct > 0:
         problems.append("max_drawdown_pct must be > 0")
-    if not limits.max_consecutive_losses >= 1:
+    if _is_int(limits.max_consecutive_losses) and not limits.max_consecutive_losses >= 1:
         problems.append("max_consecutive_losses must be >= 1")
-    if not limits.min_rr >= 0:
+    if _is_number(limits.min_rr) and not limits.min_rr >= 0:
         problems.append("min_rr must be >= 0")
-    if not limits.max_open_positions >= 1:
+    if _is_int(limits.max_open_positions) and not limits.max_open_positions >= 1:
         problems.append("max_open_positions must be >= 1")
     if problems:
         _log.error("invalid risk limits: %s", "; ".join(problems))
