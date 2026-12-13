@@ -120,7 +120,7 @@ def main() -> int:
            "total_entries_calibration": total,
            "expected_entries_validation_same_duration": total,
            "meets_100_trades_per_pooled_test": total >= 100}
-    path = BASE.parent / "PRE-FNCPT-001_CALIBRATION_FREQUENCY.json"
+    path = Path(r"C:\Users\Jordy\Documents\Production_Claude\FinceptTerminal-harness\calibration_pin_output.json")
     path.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"total_entries_calibration": total,
                       "instruments": len(results), "errors": len(errors),
@@ -132,3 +132,5 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+

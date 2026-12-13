@@ -16,6 +16,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from path_guard import refuse_frozen
+
 
 def main(argv: list[str]) -> int:
     if not argv:
@@ -34,6 +36,12 @@ def main(argv: list[str]) -> int:
             "path": str(path),
         }
     out = Path(argv[0]).with_name("PRE-FNCPT-001_FREEZE_MANIFEST.json")
+    try:
+        out = refuse_frozen(out)
+    except PermissionError as exc:
+        print(exc)
+        print("pass an explicit output outside the frozen directory")
+        return 2
     out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(manifest, indent=2))
     print(f"written: {out}")
