@@ -67,6 +67,7 @@ def count_entries(candles: list[Candle]) -> dict:
     blocks = unique_order_blocks(candles, snapshot["structure"])
     lifecycles = {b.origin_index: zone_lifecycle(candles, b) for b in blocks}
     entries = 0
+    embargo_excluded = 0
     blocked_until = -1
     for event in snapshot["structure"]:
         if event.index < start or event.index > end or event.kind != "CHOCH":
@@ -83,10 +84,13 @@ def count_entries(candles: list[Candle]) -> dict:
             if state_at(lifecycles[zone.origin_index], j) == "invalidated":
                 break
             if candles[j].low <= zone.high and candles[j].high >= zone.low:
+                if j + HOLD > end:
+                    embargo_excluded += 1
                 entries += 1
                 blocked_until = j + HOLD
                 break
-    return {"bars": len(candles), "entries_calibration": entries}
+    return {"bars": len(candles), "entries_calibration": entries,
+            "entries_embargo_excluded": embargo_excluded}
 
 
 def main() -> int:
@@ -114,7 +118,10 @@ def main() -> int:
             return 2
         print(f"golden reproduced exactly: {total}")
 
-    out = {"calibration_start_utc": CAL_START.isoformat(), "calibration_end_utc": CAL_END.isoformat(),
+    embargo_total = sum(row.get("entries_embargo_excluded", 0) for row in results.values())
+    out = {"entries_embargo_excluded": embargo_total,
+           "entries_with_embargo": total - embargo_total,
+           "calibration_start_utc": CAL_START.isoformat(), "calibration_end_utc": CAL_END.isoformat(),
            "rule": "CHoCH + most recent known non-invalidated OB, entry on overlap within 20 bars, "
                    "20-bar hold, one position at a time",
            "instruments": results, "errors": errors,

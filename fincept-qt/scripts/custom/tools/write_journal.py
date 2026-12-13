@@ -14,6 +14,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from path_guard import refuse_frozen
+
 FIELDS = ("harness_commit", "harness_files_sha256", "engine_commit", "engine_files",
           "data_manifest_sha256", "freeze_manifest_sha256", "seed", "declared_tests",
           "alpha_family", "alpha_per_test", "block_resamples", "python", "os",
@@ -48,6 +50,7 @@ def build(pin_path, out_path, *, read_utc="NOT READ", validation_sha256="NOT REA
              f"- read_utc: {read_utc}",
              f"- validation_slice_sha256: {validation_sha256}"]
     lines += [f"- {key}: {values[key]}" for key in FIELDS]
+    out_path = refuse_frozen(out_path)
     Path(out_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
     return Path(out_path)
 
