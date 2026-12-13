@@ -16,6 +16,7 @@ Parameters are entered at each launch and never persisted; call
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 
 _log = logging.getLogger(__name__)
@@ -40,6 +41,11 @@ def size_position(equity: float, entry: float, stop: float, limits: RiskLimits,
     """
     if equity <= 0 or entry == stop:
         return {"volume": 0.0, "reason": "invalid equity or stop"}
+    if not all(math.isfinite(v) for v in (equity, entry, stop, tick_size, tick_value)):
+        _log.error("size_position refused: non-finite input "
+                   "(equity=%r entry=%r stop=%r tick_size=%r tick_value=%r)",
+                   equity, entry, stop, tick_size, tick_value)
+        raise ValueError("non-finite input to size_position")
     if tick_size <= 0 or tick_value <= 0:
         _log.error("size_position refused: tick_size=%r tick_value=%r are required "
                    "(no silent raw price-distance fallback)", tick_size, tick_value)
@@ -77,6 +83,9 @@ def check_limits(state: dict, limits: RiskLimits, new_risk: float = 0.0) -> dict
 def validate_limits(limits: RiskLimits) -> None:
     """Refuse incomplete/invalid risk parameters at startup (fail fast)."""
     problems = []
+    for field_name in ("max_risk_pct", "max_daily_loss_pct", "max_drawdown_pct", "min_rr"):
+        if not math.isfinite(getattr(limits, field_name)):
+            problems.append(f"{field_name} must be finite")
     if not limits.max_risk_pct > 0:
         problems.append("max_risk_pct must be > 0")
     if not limits.max_daily_loss_pct > 0:
