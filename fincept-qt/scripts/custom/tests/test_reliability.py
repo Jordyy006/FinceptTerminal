@@ -73,11 +73,14 @@ def test_candle_from_dict_ignores_unknown_fields():
 
 def test_mt5_instrument_specifics_affect_position_size():
     limits = RiskLimits(max_risk_pct=1.0)
-    plain = size_position(10000, 1.1000, 1.0950, limits)
+    try:
+        size_position(10000, 1.1000, 1.0950, limits)
+        raise AssertionError("missing tick_size/tick_value must raise")
+    except ValueError:
+        pass
     fx = size_position(10000, 1.1000, 1.0950, limits, tick_size=0.00001, tick_value=1.0)
     # 0.0050 price distance = 500 ticks x 1 USD = 500 USD per lot -> 0.2 lots.
     assert abs(fx["volume"] - 0.2) < 1e-9, fx
-    assert plain["volume"] != fx["volume"]
 
 
 def test_scanner_isolates_a_failing_symbol():

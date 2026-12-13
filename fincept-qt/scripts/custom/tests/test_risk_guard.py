@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Lot 3 guard: no silent fallback in size_position, refuse bad limits.
+
+size_position without tick_size/tick_value must log an error and raise
+ValueError (never silently size from the raw price distance).
+validate_limits refuses incomplete/invalid parameters at startup.
+Non-executing module: no orders, no persistence.
+"""
+
+import logging
+import sys
+from pathlib import Path
+
+CUSTOM = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CUSTOM / "trading_engines" / "risk"))
+
+from risk import RiskLimits, size_position, validate_limits  # noqa: E402
+
+failures = []
+
+
+def check(name, ok):
+    print(("ok   " if ok else "FAIL ") + name)
+    if not ok:
+        failures.append(name)
+
+
+records = []
+
+
+class _Capture(logging.Handler):
+    def emit(self, record):
+        records.append(record.getMessage())
+
+
+logger = logging.getLogger("risk")
+logger.addHandler(_Capture())
+logger.setLevel(logging.ERROR)
+
+limits = RiskLimits(max_risk_pct=1.0)
+
+try:
+    size_position(10_000, 1.1000, 1.0950, limits)
+    check("missing ticks raises", False)
+except ValueError:
+    check("missing ticks raises", True)
+check("missing ticks is logged as error",
+      any("tick" in m.lower() for m in records))
+
+try:
+    size_position(10_000, 1.1000, 1.0950, limits, tick_size=0.00001)
+    check("tick_value alone missing raises", False)
+except ValueError:
+    check("tick_value alone missing raises", True)
+
+fx = size_position(10_000, 1.1000, 1.0950, limits,
+                   tick_size=0.00001, tick_value=1.0)
+check("with ticks sizing unchanged (0.2 lots)", abs(fx["volume"] - 0.2) < 1e-9)
+
+try:
+    validate_limits(RiskLimits())
+    check("default limits accepted", True)
+except ValueError:
+    check("default limits accepted", False)
+
+for kwargs, name in [
+    ({"max_risk_pct": 0.0}, "zero max_risk_pct refused"),
+    ({"max_daily_loss_pct": -1.0}, "negative daily loss refused"),
+    ({"max_drawdown_pct": 0.0}, "zero drawdown refused"),
+    ({"max_consecutive_losses": 0}, "zero consecutive losses refused"),
+    ({"max_open_positions": 0}, "zero open positions refused"),
+    ({"min_rr": -0.5}, "negative min_rr refused"),
+]:
+    try:
+        validate_limits(RiskLimits(**kwargs))
+        check(name, False)
+    except ValueError:
+        check(name, True)
+
+print(f"{len(failures)} failure(s)")
+raise SystemExit(1 if failures else 0)

@@ -59,7 +59,7 @@ from research_team import parse_agent_json, plan_research, team_config  # noqa: 
 from monitor_events import process_batch as process_monitor_events  # noqa: E402
 from monitor_qualification import qualify as qualify_monitor  # noqa: E402
 from research_workspace import ResearchWorkspace, default_path as workspace_default_path  # noqa: E402
-from risk import RiskLimits, check_limits, size_position  # noqa: E402
+from risk import RiskLimits, check_limits, size_position, validate_limits  # noqa: E402
 from scanner import ScanFilters, scan  # noqa: E402
 from store import JournalStore  # noqa: E402
 
@@ -126,6 +126,7 @@ def cmd_list(_args) -> dict:
 
 def cmd_risk_size(args) -> dict:
     limits = _limits(args)
+    validate_limits(limits)
     return size_position(
         equity=args.equity,
         entry=args.entry,
@@ -140,7 +141,9 @@ def cmd_risk_check(args) -> dict:
     state = _read_payload(args.state)
     if not isinstance(state, dict):
         raise ValueError("--state must be a JSON object")
-    return check_limits(state, _limits(args), new_risk=args.new_risk)
+    limits = _limits(args)
+    validate_limits(limits)
+    return check_limits(state, limits, new_risk=args.new_risk)
 
 
 def cmd_journal_stats(args) -> dict:
