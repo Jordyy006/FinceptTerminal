@@ -65,3 +65,15 @@ produit fork, dérivé, rebaptisé ou commercial exige une autorisation
 écrite préalable de Fincept. En conséquence, le nom « Fincept Quant
 Intelligence » ne doit pas être commercialisé sans cet accord écrit ;
 l'usage actuel reste personnel, local et sans redistribution.
+
+## Exposition du login démo (ajout 2026-12-13)
+
+Le login du compte Deriv-Demo de mesure figure dans
+`docs/protocol/account_and_instrument_specs.json` (fichier gelé de
+PRE-FNCPT-001 : toute modification casserait le manifeste de gel, il est
+donc conservé tel quel) et figurait dans `AUDIT_PHASE2.md`, où il est
+rédigé le 2026-12-13 sur les trois branches. Compte démo sans fonds ;
+aucun mot de passe n'a été trouvé dans le dépôt lors de l'audit
+(recherche limitée aux mentions « investor » dans docs/ et
+`data_providers/`). L'historique Git conserve l'identifiant dans les
+anciens commits : aucune réécriture d'historique n'a été effectuée.
