@@ -5,9 +5,8 @@ on:
     types: [opened, edited, reopened, synchronize, labeled, unlabeled, ready_for_review]
 
 permissions:
-  pull-requests: write
+  pull-requests: read
   issues: write
-  contents: read
 
 jobs:
   scope-check:
@@ -119,7 +118,7 @@ jobs:
                 `Once an issue with the appropriate label exists and is linked here, re-run this check by pushing an empty commit or editing the PR description. ` +
                 `A maintainer can also bypass this gate by adding the \`${BYPASS_LABEL}\` label to **this PR**.`,
                 '',
-                `PRs that remain unresolved for 7 days will be closed automatically.`
+                `A maintainer may close PRs that remain unresolved.`
               );
             }
             if (advisories.length) {
@@ -140,6 +139,7 @@ jobs:
                 await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: ['needs-scope-approval'] });
               } catch (e) {}
               core.setOutput('blocked', 'true');
+              core.setFailed('PR scope gate: blocked (needs-scope-approval). Link a scope-approved issue or ask a maintainer to add the scope:approved label.');
             } else {
               try {
                 await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name: 'needs-scope-approval' });
