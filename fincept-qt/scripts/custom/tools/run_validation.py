@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import sys
 from bisect import bisect_left, bisect_right
@@ -43,11 +44,14 @@ from pathlib import Path
 
 import numpy as np
 
-from path_guard import refuse_frozen, require_validation_unlock
+from path_guard import (consume_validation_unlock, refuse_frozen,
+                        require_validation_unlock)
 from research_stats import summary
 from trade_pipeline import CONVENTION, load_costs, rule_trades
 
-SNAPSHOT = Path(r"C:\Users\Jordy\Documents\Production_Claude\SMC-LONG-HISTORY")
+SNAPSHOT = Path(os.environ.get(
+    "FINCEPT_SNAPSHOT_DIR",
+    r"C:\Users\Jordy\Documents\Production_Claude\SMC-LONG-HISTORY"))
 EXPORTS = SNAPSHOT / "candles"
 SPECS = SNAPSHOT / "account_and_instrument_specs.json"
 MEDIANS = SNAPSHOT / "median_spreads.json"
@@ -304,15 +308,19 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--unlock", default="VALIDATION_UNLOCKED")
+    parser.add_argument("--protocol", default="PRE-FNCPT-001")
+    parser.add_argument("--bind-commit", default=None)
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
     if args.selftest:
         return _selftest()
 
     try:
-        require_validation_unlock(args.unlock)  # before any validation file is opened
+        require_validation_unlock(args.unlock, protocol=args.protocol,
+                                  commit=args.bind_commit)  # before any file is opened
         out = Path(refuse_frozen(args.out or (Path.cwd() / "validation_read.json")))
-    except (PermissionError, ValueError) as exc:
+        consume_validation_unlock(args.unlock)  # single-use: consumed before reading
+    except (PermissionError, ValueError, OSError) as exc:
         print(json.dumps({"status": "LOCKED", "reason": str(exc)}))
         return 2
     try:

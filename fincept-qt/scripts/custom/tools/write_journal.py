@@ -57,7 +57,7 @@ def build(pin_path, out_path, *, read_utc="NOT READ", validation_sha256="NOT REA
 
 def _selftest() -> int:
     failures = 0
-    pin = Path(r"C:\Users\Jordy\Documents\Production_Claude\FinceptTerminal-harness\HARNESS_PIN.json")
+    pin = Path(__file__).resolve().parents[4] / "HARNESS_PIN.json"
     out = Path(tempfile.gettempdir()) / "journal_selftest.md"
     text = build(pin, out).read_text(encoding="utf-8")
     missing = [field for field in FIELDS if field not in text]
