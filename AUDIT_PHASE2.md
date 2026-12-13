@@ -229,7 +229,7 @@ Aucun test existant n'a été supprimé. Aucune modification C++ pour ces points
 
 Limites restantes :
 - la validation MT5 réelle reste impossible depuis cet environnement
-  (`IPC initialize failed`, terminal sandboxé) ; le compte Demo Deriv 6403669
+  (`IPC initialize failed`, terminal sandboxé) ; le compte Demo Deriv [redacted demo login]
   n'a pas pu être testé sans mot de passe ni IPC ;
 - la validation sur les flux Weltrade et sur plusieurs symboles reste à faire
   depuis l'application lancée en administrateur ;
