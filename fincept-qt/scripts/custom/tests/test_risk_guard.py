@@ -137,5 +137,33 @@ for st, nr, name in typed_cases:
     res = check_limits(st, limits, new_risk=nr)
     check(name, res["ok"] is False)
 
+huge = 10 ** 400
+res = check_limits({"equity": huge, "peak_equity": huge}, limits)
+check("huge int equity refused without OverflowError", res["ok"] is False)
+try:
+    size_position(huge, 1.1000, 1.0950, limits, tick_size=0.00001, tick_value=1.0)
+    check("huge int size_position raises ValueError", False)
+except ValueError:
+    check("huge int size_position raises ValueError", True)
+except OverflowError:
+    check("huge int size_position raises ValueError (not OverflowError)", False)
+try:
+    size_position(True, 1.1000, 1.0950, limits, tick_size=0.00001, tick_value=1.0)
+    check("bool equity size_position refused", False)
+except ValueError:
+    check("bool equity size_position refused", True)
+try:
+    size_position("10000", 1.1000, 1.0950, limits, tick_size=0.00001, tick_value=1.0)
+    check("string equity size_position refused", False)
+except ValueError:
+    check("string equity size_position refused", True)
+try:
+    validate_limits(RiskLimits(max_risk_pct=huge))
+    check("huge int limit refused without OverflowError", False)
+except ValueError:
+    check("huge int limit refused without OverflowError", True)
+except OverflowError:
+    check("huge int limit refused without OverflowError (not OverflowError)", False)
+
 print(f"{len(failures)} failure(s)")
 raise SystemExit(1 if failures else 0)

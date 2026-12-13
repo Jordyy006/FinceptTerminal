@@ -39,6 +39,19 @@ def size_position(equity: float, entry: float, stop: float, limits: RiskLimits,
     Raises ValueError (logged) when tick_size/tick_value are missing:
     there is no silent raw price-distance fallback.
     """
+    typed = (equity, entry, stop, tick_size, tick_value)
+    if any(isinstance(v, bool) or isinstance(v, str)
+           or not isinstance(v, (int, float)) for v in typed):
+        _log.error("size_position refused: untyped input "
+                   "(equity=%r entry=%r stop=%r tick_size=%r tick_value=%r)",
+                   equity, entry, stop, tick_size, tick_value)
+        raise ValueError("untyped input to size_position: bool/str/non-numeric refused")
+    try:
+        equity, entry, stop, tick_size, tick_value = (
+            float(equity), float(entry), float(stop), float(tick_size), float(tick_value))
+    except OverflowError:
+        _log.error("size_position refused: numeric overflow")
+        raise ValueError("numeric overflow in size_position input")
     if equity <= 0 or entry == stop:
         return {"volume": 0.0, "reason": "invalid equity or stop"}
     if not all(math.isfinite(v) for v in (equity, entry, stop, tick_size, tick_value)):
@@ -79,12 +92,16 @@ def check_limits(state: dict, limits: RiskLimits, new_risk: float = 0.0) -> dict
         _log.error("check_limits refused: untyped account state %r new_risk=%r",
                    state, new_risk)
         return {"ok": False, "reason": "untyped account state"}
-    equity = float(raw_equity)
-    peak = float(raw_peak)
-    daily_pnl = float(raw_daily)
-    consec = float(raw_consec)
-    open_pos = float(raw_open)
-    new_risk_f = float(new_risk)
+    try:
+        equity = float(raw_equity)
+        peak = float(raw_peak)
+        daily_pnl = float(raw_daily)
+        consec = float(raw_consec)
+        open_pos = float(raw_open)
+        new_risk_f = float(new_risk)
+    except OverflowError:
+        _log.error("check_limits refused: numeric overflow in account state")
+        return {"ok": False, "reason": "numeric overflow in account state"}
     if not all(math.isfinite(v) for v in
                (equity, peak, daily_pnl, consec, open_pos, new_risk_f)):
         _log.error("check_limits refused: non-finite account state "
@@ -137,8 +154,13 @@ def validate_limits(limits: RiskLimits) -> None:
         value = getattr(limits, field_name)
         if not _is_number(value):
             problems.append(f"{field_name} must be a number")
-        elif not math.isfinite(value):
-            problems.append(f"{field_name} must be finite")
+        else:
+            try:
+                finite = math.isfinite(value)
+            except OverflowError:
+                finite = False
+            if not finite:
+                problems.append(f"{field_name} must be finite")
     for field_name in ("max_consecutive_losses", "max_open_positions"):
         if not _is_int(getattr(limits, field_name)):
             problems.append(f"{field_name} must be an integer")
