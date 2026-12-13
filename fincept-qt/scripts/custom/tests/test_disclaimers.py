@@ -50,5 +50,10 @@ check("analyst research outputs carry disclaimer",
 engine_src = (CUSTOM / "ai_agents" / "agent_engine.py").read_text(encoding="utf-8")
 check("agent prompts carry disclaimer", engine_src.count(PHRASE) >= 2)
 
+qt_root = CUSTOM.parents[1]
+check("MonitorScreen C++ carries disclaimer",
+      "aucun avantage statistique" in (qt_root / "src" / "screens" / "monitor" / "MonitorScreen.cpp").read_text(encoding="utf-8", errors="ignore"))
+check("MonitorNotification C++ carries disclaimer",
+      "aucun avantage statistique" in (qt_root / "src" / "monitor" / "MonitorNotification.cpp").read_text(encoding="utf-8", errors="ignore"))
 print(f"{len(failures)} failure(s)")
 raise SystemExit(1 if failures else 0)

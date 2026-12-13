@@ -1038,6 +1038,7 @@ void MonitorScreen::show_qualification(const QString& id) {
     text += QStringLiteral("\n%1: %2\n").arg(tr("state transitions"),
                                             history.is_ok() ? QString::number(history.value())
                                                            : tr("unknown"));
+    text += QStringLiteral("\naucun avantage statistique démontré (validation PRE-FNCPT-001 : NO_EDGE).");
     qualification_detail_->setPlainText(text);
 }
 
