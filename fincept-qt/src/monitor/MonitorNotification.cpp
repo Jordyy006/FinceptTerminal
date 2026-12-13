@@ -221,7 +221,7 @@ NotificationDecision decide_for_qualification(const QJsonObject& qualification,
                          .arg(decision.symbol, newState);
     decision.message = QStringLiteral(
                             "%1 %2 -> %3 (scenario %4, MTF %5, validator %6). "
-                            "Research context only - no order.")
+                            "Research context only - no order. aucun avantage statistique démontré (validation PRE-FNCPT-001 : NO_EDGE).")
                             .arg(decision.symbol, previousState.isEmpty() ? "NEW" : previousState,
                                  newState,
                                  qualification.value(QStringLiteral("scenario")).toString(),
