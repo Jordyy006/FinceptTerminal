@@ -14,7 +14,7 @@ from pathlib import Path
 CUSTOM = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CUSTOM / "trading_engines" / "risk"))
 
-from risk import RiskLimits, size_position, validate_limits  # noqa: E402
+from risk import RiskLimits, check_limits, size_position, validate_limits  # noqa: E402
 
 failures = []
 
@@ -95,6 +95,21 @@ try:
     check("NaN drawdown refused", False)
 except ValueError:
     check("NaN drawdown refused", True)
+
+nan_state = {"equity": float("nan"), "peak_equity": float("nan"),
+             "daily_pnl": float("nan"), "consecutive_losses": 0,
+             "open_positions": 0}
+res = check_limits(nan_state, limits)
+check("NaN account state refused", res["ok"] is False and "non-finite" in res["reason"])
+res = check_limits({"equity": 10000.0, "peak_equity": 10000.0}, limits,
+                   new_risk=float("nan"))
+check("NaN new_risk refused", res["ok"] is False)
+res = check_limits({"equity": float("inf"), "peak_equity": float("inf")}, limits)
+check("infinite equity refused", res["ok"] is False)
+res = check_limits({"equity": 12000.0, "peak_equity": 10000.0}, limits)
+check("peak below equity refused", res["ok"] is False and "incoherent" in res["reason"])
+res = check_limits({"equity": -5.0, "peak_equity": 100.0}, limits)
+check("negative equity refused", res["ok"] is False)
 
 print(f"{len(failures)} failure(s)")
 raise SystemExit(1 if failures else 0)

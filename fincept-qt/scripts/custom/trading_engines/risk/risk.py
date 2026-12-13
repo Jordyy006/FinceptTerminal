@@ -61,21 +61,43 @@ def size_position(equity: float, entry: float, stop: float, limits: RiskLimits,
 
 
 def check_limits(state: dict, limits: RiskLimits, new_risk: float = 0.0) -> dict:
-    """state: {equity, peak_equity, daily_pnl, consecutive_losses, open_positions}."""
-    equity = state.get("equity", 0.0)
-    peak = state.get("peak_equity", equity)
+    """state: {equity, peak_equity, daily_pnl, consecutive_losses, open_positions}.
+
+    Fail-closed: non-finite numbers or an incoherent account state
+    (negative equity/peak, or peak below current equity) refuse the trade.
+    """
+    try:
+        equity = float(state.get("equity", 0.0))
+        peak = float(state.get("peak_equity", equity))
+        daily_pnl = float(state.get("daily_pnl", 0.0))
+        consec = float(state.get("consecutive_losses", 0))
+        open_pos = float(state.get("open_positions", 0))
+        new_risk_f = float(new_risk)
+    except (TypeError, ValueError):
+        _log.error("check_limits refused: non-numeric account state %r", state)
+        return {"ok": False, "reason": "non-numeric account state"}
+    if not all(math.isfinite(v) for v in
+               (equity, peak, daily_pnl, consec, open_pos, new_risk_f)):
+        _log.error("check_limits refused: non-finite account state "
+                   "(equity=%r peak=%r daily_pnl=%r new_risk=%r)",
+                   equity, peak, daily_pnl, new_risk_f)
+        return {"ok": False, "reason": "non-finite account state"}
+    if equity < 0 or peak < 0 or peak < equity:
+        _log.error("check_limits refused: incoherent account state "
+                   "(equity=%r peak_equity=%r)", equity, peak)
+        return {"ok": False, "reason": "incoherent account state"}
     dd = (peak - equity) / peak * 100.0 if peak > 0 else 0.0
-    daily_loss_pct = -state.get("daily_pnl", 0.0) / equity * 100.0 if equity > 0 else 0.0
+    daily_loss_pct = -daily_pnl / equity * 100.0 if equity > 0 else 0.0
 
     if dd >= limits.max_drawdown_pct:
         return {"ok": False, "reason": f"drawdown {dd:.1f}% >= {limits.max_drawdown_pct}%"}
     if daily_loss_pct >= limits.max_daily_loss_pct:
         return {"ok": False, "reason": f"daily loss {daily_loss_pct:.1f}% >= {limits.max_daily_loss_pct}%"}
-    if state.get("consecutive_losses", 0) >= limits.max_consecutive_losses:
+    if consec >= limits.max_consecutive_losses:
         return {"ok": False, "reason": "consecutive loss limit"}
-    if state.get("open_positions", 0) >= limits.max_open_positions:
+    if open_pos >= limits.max_open_positions:
         return {"ok": False, "reason": "max open positions"}
-    if new_risk > equity * limits.max_risk_pct / 100.0:
+    if new_risk_f > equity * limits.max_risk_pct / 100.0:
         return {"ok": False, "reason": "new risk exceeds per-trade budget"}
     return {"ok": True, "drawdown_pct": dd, "daily_loss_pct": daily_loss_pct}
 
