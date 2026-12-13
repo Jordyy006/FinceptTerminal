@@ -1,10 +1,10 @@
 # SMC-02B measurement journal (section 13)
 
-- generated_utc: 2026-12-13T14:04:16.664292+00:00
+- generated_utc: 2026-12-13T14:42:08.824827+00:00
 - read_utc: NOT READ
 - validation_slice_sha256: NOT READ
-- harness_commit: c15a61d9e90950a06488d68783169532ffcef767
-- harness_files_sha256: {"fincept-qt/scripts/custom/tools/calibration_frequency.py": "786b7ae2b6f6f6709625c3ca75af76a96438e85fc88ed4e936f5f2f9046d3288", "fincept-qt/scripts/custom/tools/freeze_protocol.py": "869128b435c1ba28695ccf0a216f958fa203279792e662719b73271a6c8224ed", "fincept-qt/scripts/custom/tools/path_guard.py": "fabd09773f1bdde17a94394133fa59faaa1222d9618c571e3ee8c5ce7694ee08", "fincept-qt/scripts/custom/tools/research_stats.py": "8f406f49de044b53d9944841314b7994f2a1fa799b8ec8b67c796ef0baddbeed", "fincept-qt/scripts/custom/tools/run_validation.py": "9aca1fb462adbd344ff7f33a281fbd91ac64171927f8bd2a6533440433699de9", "fincept-qt/scripts/custom/tools/trade_pipeline.py": "382f6e75f2fc59973559bc6be1194c59e60ddf42921bb4622a05168a4b5faf7b", "fincept-qt/scripts/custom/tools/validation_reader.py": "45f18870479ab02181462d22916e36373f277a83ad106f075baf93f08ab348d5", "fincept-qt/scripts/custom/tools/write_journal.py": "752f15dd4a20e9139e4567986c2a7c59b25d4922d4e75d02f6d337bbb725c731", "pinned_engine/smc.py": "d1f8d0c948e8fb272c6dafb8207182de934e562f2bc537a960e4f379616ef367", "pinned_engine/smc_lifecycle.py": "8bdef496eefc9a808afd4edcea0ca7512d3bd2152460222de4fe603e027502df"}
+- harness_commit: 59033dc5cdf390ed080a403821b311f2b016aa16
+- harness_files_sha256: {"fincept-qt/scripts/custom/tools/calibration_frequency.py": "786b7ae2b6f6f6709625c3ca75af76a96438e85fc88ed4e936f5f2f9046d3288", "fincept-qt/scripts/custom/tools/freeze_protocol.py": "869128b435c1ba28695ccf0a216f958fa203279792e662719b73271a6c8224ed", "fincept-qt/scripts/custom/tools/path_guard.py": "fabd09773f1bdde17a94394133fa59faaa1222d9618c571e3ee8c5ce7694ee08", "fincept-qt/scripts/custom/tools/research_stats.py": "8f406f49de044b53d9944841314b7994f2a1fa799b8ec8b67c796ef0baddbeed", "fincept-qt/scripts/custom/tools/run_validation.py": "94caef5d7a65194b338aa72cf14b245f52d147bd332ce5b16bdf47ef9f2b4c3c", "fincept-qt/scripts/custom/tools/trade_pipeline.py": "382f6e75f2fc59973559bc6be1194c59e60ddf42921bb4622a05168a4b5faf7b", "fincept-qt/scripts/custom/tools/validation_reader.py": "45f18870479ab02181462d22916e36373f277a83ad106f075baf93f08ab348d5", "fincept-qt/scripts/custom/tools/write_journal.py": "752f15dd4a20e9139e4567986c2a7c59b25d4922d4e75d02f6d337bbb725c731", "pinned_engine/smc.py": "d1f8d0c948e8fb272c6dafb8207182de934e562f2bc537a960e4f379616ef367", "pinned_engine/smc_lifecycle.py": "8bdef496eefc9a808afd4edcea0ca7512d3bd2152460222de4fe603e027502df"}
 - engine_commit: 66c789ce47a666b393c0088e3313101c52ff112e
 - engine_files: {"smc.py": "146274928c5bc7f191dfd44bdf8d58669a942d52", "smc_lifecycle.py": "5df6dccb980e108bbe5997f3ae3a651c14e7e058"}
 - data_manifest_sha256: 6ce49285972b667275352193c7a361808bb9ea142035be9f686ef7b363c690e0
@@ -16,6 +16,6 @@
 - block_resamples: 20 / 10000
 - python: 3.11.9
 - os: Windows 10
-- independent_review: independent subagent, session ses_d904940adffeW4pd5JVtZduKQJ, 2026-12-13, runner re-review R1-R10 PASS, verdict PASSED conditional on pin/journal update
+- independent_review: independent subagent, session ses_d9026c70cffe3GilaEQur9nfyY, 2026-12-13, units-fix re-review U1-U6 PASS, verdict PASSED conditional on pin/journal update
 - raw_output: PENDING
 - final_status: PENDING
