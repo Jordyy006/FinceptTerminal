@@ -1,0 +1,10 @@
+{
+  "engine_commit": "66c789ce47a666b393c0088e3313101c52ff112e",
+  "golden": "6698 calibration entries",
+  "harness_commit": "filled at freeze",
+  "engine_files": {
+    "smc.py": "146274928c5bc7f191dfd44bdf8d58669a942d52",
+    "smc_lifecycle.py": "5df6dccb980e108bbe5997f3ae3a651c14e7e058"
+  },
+  "data_manifest_sha256": "6ce49285972b667275352193c7a361808bb9ea142035be9f686ef7b363c690e0"
+}
