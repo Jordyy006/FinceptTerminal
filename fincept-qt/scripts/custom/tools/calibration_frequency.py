@@ -18,6 +18,7 @@ import statistics
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from path_guard import refuse_frozen
 
 from smc import Candle, analyze
 from smc_lifecycle import unique_order_blocks, zone_lifecycle
@@ -120,7 +121,7 @@ def main() -> int:
            "total_entries_calibration": total,
            "expected_entries_validation_same_duration": total,
            "meets_100_trades_per_pooled_test": total >= 100}
-    path = Path(r"C:\Users\Jordy\Documents\Production_Claude\FinceptTerminal-harness\calibration_pin_output.json")
+    path = refuse_frozen(r"C:\Users\Jordy\Documents\Production_Claude\FinceptTerminal-harness\calibration_pin_output.json")
     path.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"total_entries_calibration": total,
                       "instruments": len(results), "errors": len(errors),

@@ -19,7 +19,7 @@ import math
 import random
 import statistics
 
-from research_stats import trade_outcome  # noqa: F401  (also tested there)
+from research_stats import crosses_split, net_r, trade_outcome  # noqa: F401  (also tested there)
 from smc import analyze
 from smc_lifecycle import unique_order_blocks, zone_lifecycle
 
@@ -47,7 +47,7 @@ def state_at(lifecycle, index: int) -> str:
     return state
 
 
-def rule_trades(candles, snapshot=None) -> list[dict]:
+def rule_trades(candles, snapshot=None, split_index=None, costs=None) -> list[dict]:
     """Trades of the frozen rule, in order, with their R after a 0 cost."""
     snapshot = snapshot or analyze(candles)
     blocks = unique_order_blocks(candles, snapshot["structure"])
@@ -69,6 +69,10 @@ def rule_trades(candles, snapshot=None) -> list[dict]:
                 break
             candle = candles[j]
             if candle.low <= zone.high and candle.high >= zone.low:
+                if split_index is not None and crosses_split(
+                        j, j + CONVENTION["hold"], split_index):
+                    blocked_until = j + CONVENTION["hold"]
+                    break
                 entry = candle.close
                 buffer = CONVENTION["stop_buffer"] * atr(candles, j)
                 if event.direction == "bullish":
@@ -81,8 +85,13 @@ def rule_trades(candles, snapshot=None) -> list[dict]:
                         for c in candles[j + 1:j + 1 + CONVENTION["hold"]]]
                 result = trade_outcome(entry, stop, target, bars,
                                        "long" if event.direction == "bullish" else "short")
+                net = result
+                if costs:
+                    net = net_r(result, abs(entry - stop), costs.get("spread", 0.0),
+                                costs.get("slippage_side", 0.0),
+                                costs.get("commission_r", 0.0), costs.get("swap_r", 0.0))
                 trades.append({"entry_index": j, "risk_distance": abs(entry - stop),
-                               "gross_r": result, "direction": event.direction})
+                               "gross_r": result, "net_r": net, "direction": event.direction})
                 blocked_until = j + CONVENTION["hold"]
                 break
     return trades
@@ -115,6 +124,23 @@ def random_entry_means(candles, trades, simulations: int = CONVENTION["simulatio
             sample.append(result - cost_r)
         means.append(statistics.fmean(sample))
     return means
+
+
+def load_costs(specs_path, symbol: str, median_path=None) -> dict:
+    """Point, spread and swaps from the terminal specs; median spread if supplied."""
+    import json
+    from pathlib import Path
+    specs = json.loads(Path(specs_path).read_text(encoding="utf-8"))
+    row = next((s for s in specs["symbols"] if s["name"] == symbol), None)
+    if row is None:
+        raise KeyError(f"{symbol} not in {specs_path}")
+    costs = {"point": row["point"], "spread": row["spread"],
+             "swap_long": row["swap_long"], "swap_short": row["swap_short"]}
+    if median_path:
+        medians = json.loads(Path(median_path).read_text(encoding="utf-8"))
+        if symbol in medians:
+            costs["spread"] = medians[symbol]
+    return costs
 
 
 def _series(prices):
@@ -159,6 +185,23 @@ def _selftest() -> int:
     check("null has one mean per simulation", len(first) == 100)
     check("the null is deterministic with one seed", first == second)
     check("another seed changes the null", first != other)
+    check("the rule is deterministic",
+          [(t["entry_index"], t["gross_r"]) for t in rule_trades(candles)] ==
+          [(t["entry_index"], t["gross_r"]) for t in trades])
+    split = 130
+    bounded = rule_trades(candles, split_index=split)
+    check("embargo: no trade crosses the split",
+          all(not crosses_split(t["entry_index"], t["entry_index"] + CONVENTION["hold"], split)
+              for t in bounded))
+    costs_row = load_costs(
+        r"C:\Users\Jordy\Documents\Production_Claude\SMC-LONG-HISTORY\account_and_instrument_specs.json",
+        "Volatility 75 Index",
+        r"C:\Users\Jordy\Documents\Production_Claude\SMC-LONG-HISTORY\median_spreads.json")
+    paid = rule_trades(candles, costs={"spread": 2.0, "slippage_side": 0.5})
+    check("costs lower the net result",
+          bool(paid) and all(t["net_r"] < t["gross_r"] for t in paid))
+    check("costs come from the exported specs",
+          costs_row["point"] == 0.01 and costs_row["spread"] > 0, costs_row)
     check("no trades gives an empty null", random_entry_means(candles, []) == [])
 
     print(f"{failures} failure(s)")

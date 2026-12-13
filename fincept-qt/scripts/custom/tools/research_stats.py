@@ -137,9 +137,15 @@ def summary(returns: list[float], null_means: list[float],
     enough = len(returns) >= CONVENTION["min_trades"]
     above_noise = mean > p95
     drawdown_ok = drawdown_limit_r is None or drawdown >= -abs(drawdown_limit_r)
+    if not enough:
+        status = "REJECT_POWER"
+    elif low > 0 and above_noise and drawdown_ok:
+        status = "EDGE"
+    else:
+        status = "NO_EDGE"
     return {"trades": len(returns), "mean_r": mean, "lower_bound_1malpha": low,
             "noise_p95": p95, "drawdown_r": drawdown, "alpha": alpha,
-            "passes": enough and low > 0 and above_noise and drawdown_ok}
+            "status": status, "passes": status == "EDGE"}
 
 
 def _selftest() -> int:
@@ -188,6 +194,10 @@ def _selftest() -> int:
     check("mean must beat the random-entry p95",
           not summary([0.0] * 120, null)["passes"])
     check("fewer than 100 trades fails", not summary([0.5] * 50, null)["passes"])
+    check("power rejection has its own status",
+          summary([0.5] * 50, null)["status"] == "REJECT_POWER")
+    check("no edge has its own status", summary([0.0] * 120, null)["status"] == "NO_EDGE")
+    check("an edge has its own status", summary([0.5] * 120, null)["status"] == "EDGE")
     # A monotone curve has no drawdown: inject a real loss to exercise the limit.
     tight = summary([1.0, -5.0] + [0.5] * 118, null, drawdown_limit_r=0.1)
     check("drawdown limit is applied", not tight["passes"], tight)
