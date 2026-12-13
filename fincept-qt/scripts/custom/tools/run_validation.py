@@ -16,7 +16,8 @@ Runner conventions (declared here and in HARNESS_PIN.json before the read):
   window, the full-series entry index is >= min_index, and the full 20-bar
   hold stays inside the data (protocol sections 3-4).
 - Costs (protocol section 5): median spread round trip + 1x median spread
-  slippage per side; signed terminal swap charged once per UTC date change
+  slippage per side (median looked up by exact, then underscore-normalized
+  instrument name); signed terminal swap charged once per UTC date change
   spanned by the hold (credit/debit as stored).
 - Noise reference (protocol section 7): 5000 simulations,
   numpy.random.default_rng (PCG64), seed 20261212, random entries in the
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
 import sys
 from bisect import bisect_left, bisect_right
 from datetime import datetime, timedelta, timezone
@@ -88,17 +90,24 @@ def _window_bounds(rows: list[dict]) -> tuple[int, int]:
     return bisect_left(stamps, VALIDATION_START), bisect_right(stamps, VALIDATION_END)
 
 
+def _median_spread(medians: dict, symbol: str, fallback: float) -> float:
+    """Median spread by exact name, then underscore-normalized name."""
+    key = symbol.replace(" ", "_").replace("/", "_")
+    return float(medians.get(symbol, medians.get(key, fallback)))
+
+
 def collect(family: str, symbols: list[str]) -> tuple[list[dict], dict]:
     from smc import Candle
     trades, series = [], {}
+    medians = json.loads(MEDIANS.read_text(encoding="utf-8"))
     for symbol in symbols:
         rows = load_rows(symbol)  # full series: golden-identical detection context
         if len(rows) < MIN_INDEX + HOLD + 2:
             continue
         candles = [Candle(symbol, "M15", r["timestamp"], r["open"], r["high"],
                           r["low"], r["close"]) for r in rows]
-        costs = load_costs(SPECS, symbol, MEDIANS)
-        spread = float(costs["spread"])  # median spread when available (load_costs)
+        costs = load_costs(SPECS, symbol, None)
+        spread = _median_spread(medians, symbol, float(costs["spread"]))
         found = rule_trades(candles,
                             costs={"spread": spread, "slippage_side": spread})
         series[symbol] = rows
@@ -272,6 +281,10 @@ def _selftest() -> int:
     check("null adds signed swap only on rollover",
           all(a >= b - 1e-12 for a, b in zip(with_swap, first))
           and any(a > b for a, b in zip(with_swap, first)))
+    check("median lookup handles normalized keys",
+          _median_spread({"Boom_500_Index": 74.0}, "Boom 500 Index", 538.0) == 74.0
+          and _median_spread({"EURUSD": 15.0}, "EURUSD", 9.0) == 15.0
+          and _median_spread({}, "XAUUSD", 59.0) == 59.0)
     print(f"{failures} failure(s)")
     return 0 if failures == 0 else 1
 
@@ -287,19 +300,22 @@ def main(argv=None) -> int:
 
     try:
         require_validation_unlock(args.unlock)  # before any validation file is opened
-    except PermissionError as exc:
+        out = Path(refuse_frozen(args.out or (Path.cwd() / "validation_read.json")))
+    except (PermissionError, ValueError) as exc:
         print(json.dumps({"status": "LOCKED", "reason": str(exc)}))
         return 2
     try:
-        out = Path(refuse_frozen(args.out or (Path.cwd() / "validation_read.json")))
         families = json.loads(FAMILIES.read_text(encoding="utf-8"))["families"]
         report = {"read_utc": datetime.now(timezone.utc).isoformat(),
                   "validation_start_utc": VALIDATION_START.isoformat(),
                   "validation_end_utc": VALIDATION_END.isoformat(),
                   "risk_pct": RISK_PCT, "drawdown_limit_r": DRAWDOWN_LIMIT_R,
                   "noise": {"simulations": NOISE_SIMULATIONS, "seed": NOISE_SEED,
-                            "rng": "numpy.random.default_rng (PCG64)"},
-                  "convention": CONVENTION,
+                            "rng": "numpy.random.default_rng (PCG64)",
+                            "numpy": np.__version__,
+                            "python": platform.python_version()},
+                  "convention": {k: v for k, v in CONVENTION.items()
+                                 if k != "simulations"},
                   "overall_status_rule": "EDGE only if both primary families EDGE",
                   "families": {}}
         for family, symbols in families.items():
