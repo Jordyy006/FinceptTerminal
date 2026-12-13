@@ -53,9 +53,10 @@ def mk(prices, tf="M1"):
 
 
 def test_risk_sizing():
-    res = size_position(10_000, 1.1000, 1.0950, RiskLimits(max_risk_pct=1.0))
+    res = size_position(10_000, 1.1000, 1.0950, RiskLimits(max_risk_pct=1.0),
+                        tick_size=0.00001, tick_value=1.0)
     assert abs(res["risk_budget"] - 100.0) < 1e-9
-    assert abs(res["volume"] - 20_000.0) < 1e-6
+    assert abs(res["volume"] - 0.2) < 1e-9
 
 
 def test_risk_limits_reject_drawdown():
@@ -180,7 +181,8 @@ def test_analyst_cli_entry_point():
     cli = ROOT / "analyst.py"
     assert "__main__" in cli.read_text(encoding="utf-8")
     out = subprocess.run([sys.executable, str(cli), "risk-size", "--equity", "10000",
-                          "--entry", "1.1", "--stop", "1.095"],
+                          "--entry", "1.1", "--stop", "1.095",
+                          "--tick-size", "0.00001", "--tick-value", "1.0"],
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     payload = json.loads(out.stdout)
