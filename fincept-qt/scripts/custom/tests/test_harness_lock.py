@@ -13,10 +13,13 @@ import tempfile
 from pathlib import Path
 
 CUSTOM = Path(__file__).resolve().parents[1]
+REPO_ROOT = CUSTOM.parents[2]
 sys.path.insert(0, str(CUSTOM / "tools"))
 
 from path_guard import (consume_validation_unlock, refuse_frozen,  # noqa: E402
                         require_validation_unlock)
+from provenance import (DEFAULT_CRITICAL_FILES, DEFAULT_ENGINE_FILES,  # noqa: E402
+                        binding_lines, compute_provenance)
 
 failures = []
 
@@ -72,22 +75,42 @@ missing = subprocess.run(
     capture_output=True, text=True, timeout=120, env=clean_env)
 check("runner without token exits 2", missing.returncode == 2)
 
+prov = compute_provenance(REPO_ROOT, DEFAULT_CRITICAL_FILES, DEFAULT_ENGINE_FILES)
 dummy = tmp / "VALIDATION_UNLOCKED_dummy"
-dummy.write_text("protocol=PRE-FNCPT-001\ncommit=abc123\n", encoding="utf-8")
+dummy.write_text("\n".join(binding_lines(prov, "PRE-FNCPT-001")) + "\n",
+                 encoding="utf-8")
 frozen_out = tmp / "docs" / "protocol" / "out.json"
 try:
-    require_validation_unlock(dummy, protocol="PRE-FNCPT-001", commit="abc123")
+    require_validation_unlock(dummy, protocol="PRE-FNCPT-001",
+                              commit=prov["harness_commit"])
     check("dummy token passes binding verification", True)
 except PermissionError:
     check("dummy token passes binding verification", False)
 
 refused = subprocess.run(
     [sys.executable, str(runner), "--unlock", str(dummy),
-     "--bind-commit", "abc123", "--out", str(frozen_out)],
+     "--bind-commit", prov["harness_commit"], "--out", str(frozen_out)],
     capture_output=True, text=True, timeout=120, env=clean_env)
 check("runner frozen-segment output exits 2", refused.returncode == 2)
+check("refusal reason is the docs/protocol path",
+      "docs/protocol" in refused.stdout)
 check("refused runner consumed nothing and wrote nothing",
       dummy.exists() and not frozen_out.exists())
+
+mismatch_token = tmp / "VALIDATION_UNLOCKED_mismatch"
+mismatch_token.write_text("\n".join(binding_lines(prov, "PRE-FNCPT-001")) + "\n",
+                          encoding="utf-8")
+ok_out = tmp / "ok_out.json"
+mismatch = subprocess.run(
+    [sys.executable, str(runner), "--unlock", str(mismatch_token),
+     "--bind-commit", prov["harness_commit"],
+     "--pin-sha256", "0" * 64, "--out", str(ok_out)],
+    capture_output=True, text=True, timeout=120, env=clean_env)
+check("pin mismatch refused before consumption/read",
+      mismatch.returncode == 2
+      and "does not match recomputed digest" in mismatch.stdout)
+check("pin-mismatch token unconsumed, no output written",
+      mismatch_token.exists() and not ok_out.exists())
 
 print(f"{len(failures)} failure(s)")
 raise SystemExit(1 if failures else 0)

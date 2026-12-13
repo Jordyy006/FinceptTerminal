@@ -51,6 +51,8 @@ for _p in (_ROOT / "pinned_engine",
     if _p.is_dir() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from provenance import (DEFAULT_CRITICAL_FILES, DEFAULT_ENGINE_FILES,
+                        compute_provenance, pin_digest)
 from path_guard import (consume_validation_unlock, refuse_frozen,
                         require_validation_unlock)
 from research_stats import summary
@@ -329,12 +331,23 @@ def main(argv=None) -> int:
     try:
         require_validation_unlock(args.unlock, protocol=args.protocol,
                                   commit=args.bind_commit)  # before any file is opened
-        if args.pin_sha256:
-            token_lines = {ln.strip() for ln in Path(args.unlock).read_text(
-                encoding="utf-8", errors="ignore").splitlines()}
-            if f"pin_sha256={args.pin_sha256}" not in token_lines:
-                raise PermissionError(
-                    "validation locked: unlock token is not bound to pin_sha256")
+        _prov = compute_provenance(_ROOT, DEFAULT_CRITICAL_FILES,
+                                   DEFAULT_ENGINE_FILES)
+        _digest = pin_digest(_prov)
+        _lines = {ln.strip() for ln in Path(args.unlock).read_text(
+            encoding="utf-8", errors="ignore").splitlines()}
+        if _prov["harness_commit"] == "unknown":
+            raise PermissionError(
+                "validation locked: harness commit unknown, provenance cannot bind")
+        if f"commit={_prov['harness_commit']}" not in _lines:
+            raise PermissionError(
+                "validation locked: token not bound to the running commit")
+        if f"pin_sha256={_digest}" not in _lines:
+            raise PermissionError(
+                "validation locked: pin_sha256 mismatch (token not bound to this tree)")
+        if args.pin_sha256 and args.pin_sha256 != _digest:
+            raise PermissionError(
+                "validation locked: --pin-sha256 does not match recomputed digest")
         out = Path(refuse_frozen(args.out or (Path.cwd() / "validation_read.json")))
         consume_validation_unlock(args.unlock)  # single-use: consumed before reading
     except (PermissionError, ValueError, OSError) as exc:

@@ -26,6 +26,14 @@ import tempfile
 from pathlib import Path
 
 
+DEFAULT_CRITICAL_FILES = [
+    "fincept-qt/scripts/custom/tools/run_validation.py",
+    "fincept-qt/scripts/custom/tools/path_guard.py",
+    "fincept-qt/scripts/custom/tools/provenance.py",
+]
+DEFAULT_ENGINE_FILES = ["pinned_engine/smc.py", "pinned_engine/smc_lifecycle.py"]
+
+
 def _git_commit(repo: Path) -> str:
     try:
         out = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
@@ -63,6 +71,9 @@ def binding_lines(provenance: dict, protocol: str) -> list[str]:
 
 def require_provenance_token(token_path, provenance: dict, protocol: str) -> None:
     """Exact-line binding of the token to protocol + commit + pin digest."""
+    if provenance.get("harness_commit") == "unknown":
+        raise PermissionError(
+            "validation locked: harness commit unknown, provenance cannot bind")
     lines = {ln.strip() for ln in
              Path(token_path).read_text(encoding="utf-8", errors="ignore").splitlines()}
     for line in binding_lines(provenance, protocol):
@@ -83,9 +94,26 @@ def _selftest() -> int:
         root = Path(td)
         (root / "engine.py").write_text("ENGINE = 1\n", encoding="utf-8")
         (root / "harness.py").write_text("HARNESS = 2\n", encoding="utf-8")
+        prov_unknown = compute_provenance(root, ["harness.py"], ["engine.py"])
+        check("non-git tree commit is unknown",
+              prov_unknown["harness_commit"] == "unknown")
+        bad_token = root / "VALIDATION_UNLOCKED_bad"
+        bad_token.write_text(
+            "\n".join(binding_lines(prov_unknown, "PRE-FNCPT-002")) + "\n",
+            encoding="utf-8")
+        try:
+            require_provenance_token(bad_token, prov_unknown, "PRE-FNCPT-002")
+            check("unknown commit refused", False)
+        except PermissionError:
+            check("unknown commit refused", True)
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.email", "t@t.t"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=root, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=root, check=True)
         prov = compute_provenance(root, ["harness.py"], ["engine.py"])
-        check("commit recorded (unknown outside a git tree)",
-              prov["harness_commit"] == "unknown")
+        check("commit recorded from git tree",
+              prov["harness_commit"] != "unknown")
         check("file hashes recorded",
               set(prov["files_sha256"]) == {"harness.py"}
               and set(prov["engine_sha256"]) == {"engine.py"})
@@ -128,6 +156,10 @@ def main(argv=None) -> int:
     if not args.protocol or not args.critical:
         parser.error("--protocol and --critical are required (or use --selftest)")
     prov = compute_provenance(args.repo, args.critical, args.engine)
+    if prov["harness_commit"] == "unknown":
+        print("error: harness commit unknown (not a git tree); refusing to bind",
+              file=sys.stderr)
+        return 2
     for line in binding_lines(prov, args.protocol):
         print(line)
     return 0
