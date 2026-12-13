@@ -6,6 +6,7 @@ token (exit 2) or with a bound dummy token plus a frozen-segment output
 (refused before any read or consumption, by code order in main()).
 """
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -64,9 +65,11 @@ except PermissionError:
     check("consumed token refused on reuse", True)
 
 runner = CUSTOM / "tools" / "run_validation.py"
+clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
 missing = subprocess.run(
-    [sys.executable, str(runner), "--unlock", str(tmp / "no_such_token")],
-    capture_output=True, text=True, timeout=120)
+    [sys.executable, str(runner), "--unlock", str(tmp / "no_such_token"),
+     "--bind-commit", "abc123"],
+    capture_output=True, text=True, timeout=120, env=clean_env)
 check("runner without token exits 2", missing.returncode == 2)
 
 dummy = tmp / "VALIDATION_UNLOCKED_dummy"
@@ -74,8 +77,8 @@ dummy.write_text("protocol=PRE-FNCPT-001\n", encoding="utf-8")
 frozen_out = tmp / "docs" / "protocol" / "out.json"
 refused = subprocess.run(
     [sys.executable, str(runner), "--unlock", str(dummy),
-     "--out", str(frozen_out)],
-    capture_output=True, text=True, timeout=120)
+     "--bind-commit", "abc123", "--out", str(frozen_out)],
+    capture_output=True, text=True, timeout=120, env=clean_env)
 check("runner frozen-segment output exits 2", refused.returncode == 2)
 check("refused runner consumed nothing and wrote nothing",
       dummy.exists() and not frozen_out.exists())

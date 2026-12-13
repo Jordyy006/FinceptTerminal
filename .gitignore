@@ -196,4 +196,4 @@ fincept-qt/docs/CRYPTO_WALLET_CONNECT.md
 !README.md
 !**/README.md
 # Validation unlock tokens (decider-gated, never committed)
-VALIDATION_UNLOCKED*.txt
+VALIDATION_UNLOCKED*

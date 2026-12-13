@@ -13,8 +13,13 @@ from pathlib import Path
 from path_guard import require_validation_unlock
 
 
-def read_validation(path, unlock_path="VALIDATION_UNLOCKED") -> str:
-    require_validation_unlock(unlock_path)  # before any open()
+# NOTE: existence-only legacy gate unless protocol/commit are passed;
+# not equivalent to the runner binding+consume path. Do not use as an
+# alternative authorization route for validation reads.
+def read_validation(path, unlock_path="VALIDATION_UNLOCKED", protocol=None,
+                    commit=None) -> str:
+    require_validation_unlock(unlock_path, protocol=protocol,
+                            commit=commit)  # before any open()
     return Path(path).read_text(encoding="utf-8")
 
 

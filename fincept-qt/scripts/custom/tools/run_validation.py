@@ -44,6 +44,13 @@ from pathlib import Path
 
 import numpy as np
 
+_ROOT = Path(__file__).resolve().parents[4]
+for _p in (_ROOT / "pinned_engine",
+           _ROOT / "fincept-qt" / "scripts" / "custom" / "tools",
+           _ROOT / "fincept-qt" / "scripts" / "custom"):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
 from path_guard import (consume_validation_unlock, refuse_frozen,
                         require_validation_unlock)
 from research_stats import summary
@@ -314,6 +321,9 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.selftest:
         return _selftest()
+    if not args.bind_commit:
+        parser.error("--bind-commit is required: the unlock token must be "
+                     "bound to a commit (exact line match)")
 
     try:
         require_validation_unlock(args.unlock, protocol=args.protocol,

@@ -50,11 +50,12 @@ def require_validation_unlock(unlock_path="VALIDATION_UNLOCKED", protocol=None,
         raise PermissionError(
             f"validation locked: {path} is missing (decider's written instruction required)")
     if protocol is not None or commit is not None:
-        text = path.read_text(encoding="utf-8", errors="ignore")
-        if protocol is not None and f"protocol={protocol}" not in text:
+        lines = {ln.strip() for ln in
+                 path.read_text(encoding="utf-8", errors="ignore").splitlines()}
+        if protocol is not None and f"protocol={protocol}" not in lines:
             raise PermissionError(
                 f"validation locked: unlock token is not bound to protocol {protocol}")
-        if commit is not None and f"commit={commit}" not in text:
+        if commit is not None and f"commit={commit}" not in lines:
             raise PermissionError(
                 f"validation locked: unlock token is not bound to commit {commit}")
     return path.resolve()
