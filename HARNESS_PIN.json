@@ -1,10 +1,37 @@
 {
+  "harness_commit": "6afd9733eea17def41f23b871fd78bb6a58b6734",
+  "harness_files_sha256": {
+    "fincept-qt/scripts/custom/tools/research_stats.py": "eccbaaea5848e1f8169082e1a491772c44af3c1593956c8c520bb082db4b0518",
+    "fincept-qt/scripts/custom/tools/calibration_frequency.py": "e0a546c72eae5f7e1c252e5339f1badcfffa173f86fd89357f4db836fdda2bc9",
+    "fincept-qt/scripts/custom/tools/freeze_protocol.py": "869128b435c1ba28695ccf0a216f958fa203279792e662719b73271a6c8224ed",
+    "fincept-qt/scripts/custom/tools/path_guard.py": "3ca3653a0b301a2dec16e3ce42a10a62c2c9c100bcf2e003abc92fbbaba4d5be",
+    "fincept-qt/scripts/custom/tools/trade_pipeline.py": "cf3c295380732dcffedcfcd0ffbd2b21c63fc3bdca338b220ee843d15c56da17",
+    "pinned_engine/smc.py": "d1f8d0c948e8fb272c6dafb8207182de934e562f2bc537a960e4f379616ef367",
+    "pinned_engine/smc_lifecycle.py": "8bdef496eefc9a808afd4edcea0ca7512d3bd2152460222de4fe603e027502df"
+  },
   "engine_commit": "66c789ce47a666b393c0088e3313101c52ff112e",
-  "golden": "6698 calibration entries",
-  "harness_commit": "filled at freeze",
   "engine_files": {
     "smc.py": "146274928c5bc7f191dfd44bdf8d58669a942d52",
     "smc_lifecycle.py": "5df6dccb980e108bbe5997f3ae3a651c14e7e058"
   },
-  "data_manifest_sha256": "6ce49285972b667275352193c7a361808bb9ea142035be9f686ef7b363c690e0"
+  "data_manifest_sha256": "6ce49285972b667275352193c7a361808bb9ea142035be9f686ef7b363c690e0",
+  "freeze_manifest_sha256": "aa21ba5be44db7a3cf3889b388f670e03977ef0ced9ef64ac920f829da5a52f8",
+  "convention": {
+    "family_alpha": 0.05,
+    "declared_tests": 2,
+    "alpha_per_test": 0.025,
+    "test": "one-sided lower bound",
+    "block": 20,
+    "resamples": 10000,
+    "seed": 20261212,
+    "noise_percentile": 0.95,
+    "min_trades": 100
+  },
+  "comparison_rule": "canonical sorted rows (symbol, entries_calibration, bars); sha256 of the sorted rows; 0 differences",
+  "golden": {
+    "total_entries": 6698,
+    "canonical_sha256": "30f1f9bb68839368e503df57d61e44a4f2b07e450dab5a17de9bbbdc5e66081a"
+  },
+  "date_utc": "2026-12-13",
+  "reviewed_by": "PENDING - independent review not yet performed"
 }
