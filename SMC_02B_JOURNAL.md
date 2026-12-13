@@ -1,20 +1,21 @@
 # SMC-02B measurement journal (section 13)
 
+- generated_utc: 2026-12-13T10:24:26.553134+00:00
 - read_utc: NOT READ
 - validation_slice_sha256: NOT READ
-- harness_commit: 6afd9733eea17def41f23b871fd78bb6a58b6734
-- harness_files: 7 files hashed in HARNESS_PIN.json
+- harness_commit: 04cfb01df95f5d48e5a594419f3ca34a11c216b5
+- harness_files_sha256: {"fincept-qt/scripts/custom/tools/calibration_frequency.py": "f39ee8a136d469d5b64858e363f0fb133c7f61c69d49de3f22d8cd2c282fa144", "fincept-qt/scripts/custom/tools/freeze_protocol.py": "869128b435c1ba28695ccf0a216f958fa203279792e662719b73271a6c8224ed", "fincept-qt/scripts/custom/tools/path_guard.py": "fabd09773f1bdde17a94394133fa59faaa1222d9618c571e3ee8c5ce7694ee08", "fincept-qt/scripts/custom/tools/research_stats.py": "8f406f49de044b53d9944841314b7994f2a1fa799b8ec8b67c796ef0baddbeed", "fincept-qt/scripts/custom/tools/trade_pipeline.py": "382f6e75f2fc59973559bc6be1194c59e60ddf42921bb4622a05168a4b5faf7b", "fincept-qt/scripts/custom/tools/validation_reader.py": "45f18870479ab02181462d22916e36373f277a83ad106f075baf93f08ab348d5", "fincept-qt/scripts/custom/tools/write_journal.py": "01dfe3faf05401116a5f9ecfd94e585bb0def52cc06b01a9ca7daeb4435204c2", "pinned_engine/smc.py": "d1f8d0c948e8fb272c6dafb8207182de934e562f2bc537a960e4f379616ef367", "pinned_engine/smc_lifecycle.py": "8bdef496eefc9a808afd4edcea0ca7512d3bd2152460222de4fe603e027502df"}
 - engine_commit: 66c789ce47a666b393c0088e3313101c52ff112e
-- engine_blobs: smc.py 146274928c5bc7f191dfd44bdf8d58669a942d52; smc_lifecycle.py 5df6dccb980e108bbe5997f3ae3a651c14e7e058
+- engine_files: {"smc.py": "146274928c5bc7f191dfd44bdf8d58669a942d52", "smc_lifecycle.py": "5df6dccb980e108bbe5997f3ae3a651c14e7e058"}
 - data_manifest_sha256: 6ce49285972b667275352193c7a361808bb9ea142035be9f686ef7b363c690e0
+- freeze_manifest_sha256: aa21ba5be44db7a3cf3889b388f670e03977ef0ced9ef64ac920f829da5a52f8
 - seed: 20261212
-- declared_tests: 2 (pooled synthetic, pooled real)
-- alpha_family: 0.05 ; alpha_per_test: 0.025 (Bonferroni)
-- block / resamples: 20 / 10000
-- intra-bar rule: stop first, gap conservative (convention, outside the freeze)
-- python: 3.14.0 ; os: Windows 10
+- declared_tests: 2
+- alpha_family: 0.05
+- alpha_per_test: 0.025
+- block_resamples: 20 / 10000
+- python: 3.11.9
+- os: Windows 10
 - independent_review: PENDING
 - raw_output: PENDING
 - final_status: PENDING
-- golden: 6698 entries, canonical sha256 30f1f9bb...
-- incident 2026-12-13: a detached run could have rewritten the frozen calibration file; stopped before writing, golden verified intact, output redirected, sealed files set read-only, write guard added and tested.
