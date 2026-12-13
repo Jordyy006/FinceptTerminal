@@ -317,6 +317,7 @@ def main(argv=None) -> int:
     parser.add_argument("--unlock", default="VALIDATION_UNLOCKED")
     parser.add_argument("--protocol", default="PRE-FNCPT-001")
     parser.add_argument("--bind-commit", default=None)
+    parser.add_argument("--pin-sha256", default=None)
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
     if args.selftest:
@@ -328,6 +329,12 @@ def main(argv=None) -> int:
     try:
         require_validation_unlock(args.unlock, protocol=args.protocol,
                                   commit=args.bind_commit)  # before any file is opened
+        if args.pin_sha256:
+            token_lines = {ln.strip() for ln in Path(args.unlock).read_text(
+                encoding="utf-8", errors="ignore").splitlines()}
+            if f"pin_sha256={args.pin_sha256}" not in token_lines:
+                raise PermissionError(
+                    "validation locked: unlock token is not bound to pin_sha256")
         out = Path(refuse_frozen(args.out or (Path.cwd() / "validation_read.json")))
         consume_validation_unlock(args.unlock)  # single-use: consumed before reading
     except (PermissionError, ValueError, OSError) as exc:

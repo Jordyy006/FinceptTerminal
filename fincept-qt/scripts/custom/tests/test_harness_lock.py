@@ -73,8 +73,14 @@ missing = subprocess.run(
 check("runner without token exits 2", missing.returncode == 2)
 
 dummy = tmp / "VALIDATION_UNLOCKED_dummy"
-dummy.write_text("protocol=PRE-FNCPT-001\n", encoding="utf-8")
+dummy.write_text("protocol=PRE-FNCPT-001\ncommit=abc123\n", encoding="utf-8")
 frozen_out = tmp / "docs" / "protocol" / "out.json"
+try:
+    require_validation_unlock(dummy, protocol="PRE-FNCPT-001", commit="abc123")
+    check("dummy token passes binding verification", True)
+except PermissionError:
+    check("dummy token passes binding verification", False)
+
 refused = subprocess.run(
     [sys.executable, str(runner), "--unlock", str(dummy),
      "--bind-commit", "abc123", "--out", str(frozen_out)],
