@@ -53,3 +53,15 @@ Lecture factuelle pour le poste actuel : usage personnel local sans
 distribution ni offre réseau — les obligations de fourniture de source ne
 sont pas déclenchées par cet usage ; elles le seraient en cas de
 distribution du fork modifié ou d'hébergement pour des clients.
+
+## Licence du dépôt et marques (ajout 2026-12-13)
+
+Le README de `main` indique que ce dépôt ouvert reste sous AGPL-3.0 et
+qu'une édition Enterprise propriétaire distincte est vendue séparément
+(README.md:14,36,103-111 de `main`). Aucune licence commerciale séparée
+pour ce dépôt n'est proposée dans ces pages. Les noms « Fincept » et
+« Fincept Terminal » doivent être traités comme des marques : tout
+produit fork, dérivé, rebaptisé ou commercial exige une autorisation
+écrite préalable de Fincept. En conséquence, le nom « Fincept Quant
+Intelligence » ne doit pas être commercialisé sans cet accord écrit ;
+l'usage actuel reste personnel, local et sans redistribution.

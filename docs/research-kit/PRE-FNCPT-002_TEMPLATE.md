@@ -28,8 +28,8 @@ horizon, conditions d'annulation, H0. Aucun paramètre ne change après gel.]
 
 ## 6. Multiplicité
 - Nombre de tests primaires déclaré (N = [ ]), alpha famille, correction.
-- Politique explicite : les essais antérieurs (dont PRE-FNCPT-001) comptent
-  ou non — décision écrite avant gel, pas après résultat.
+- Politique explicite (décidée le 2026-12-13) : l'essai PRE-FNCPT-001
+  **compte** dans la multiplicité de tout protocole ultérieur.
 
 ## 7. Référence de bruit
 [Nombre de simulations, RNG (`numpy.random.default_rng` PCG64), graine,
