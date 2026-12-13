@@ -77,3 +77,14 @@ size or trigger an order before (a) the end of phase E and (b) the dated freeze
 of PRE-FNCPT-001 (commit a9d0b11). Phase G is mapping and specification only;
 the risk module may exist as non-executing code. The four execution modes are
 not confirmed by this entry.
+
+## 2026-12-13 - D-7: suspension of remaining 02B-1b migrations
+
+**Decider ruling 2026-12-13.** The remaining 02B-1b consumer migrations
+(strict zones in `mtf.py`, `market_context.py`, `monitor_events.py`,
+backtest engine) are suspended until a new hypothesis is pre-registered
+on virgin forward data under a successor protocol. Already-committed
+02B-1a/02B-1b work on this branch stands as-is. The Validator measurement
+manifest (`SMC-02B-1A_MTF_EVIDENCE/manifest.json`, `measure_validator_5tf`)
+is marked obsolete: the measurement was non-discriminating, so
+regenerating it would cost more than it reports. Do not regenerate.
