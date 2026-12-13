@@ -17,7 +17,8 @@ Runner conventions (declared here and in HARNESS_PIN.json before the read):
   hold stays inside the data (protocol sections 3-4).
 - Costs (protocol section 5): median spread round trip + 1x median spread
   slippage per side (median looked up by exact, then underscore-normalized
-  instrument name); signed terminal swap charged once per UTC date change
+  name, converted points x point to price units); signed terminal swap once
+  per UTC date change
   spanned by the hold (credit/debit as stored).
 - Noise reference (protocol section 7): 5000 simulations,
   numpy.random.default_rng (PCG64), seed 20261212, random entries in the
@@ -96,6 +97,11 @@ def _median_spread(medians: dict, symbol: str, fallback: float) -> float:
     return float(medians.get(symbol, medians.get(key, fallback)))
 
 
+def _spread_price(medians: dict, symbol: str, costs: dict) -> float:
+    """Protocol section 5: median spread points x instrument point = price."""
+    return _median_spread(medians, symbol, float(costs["spread"])) * float(costs["point"])
+
+
 def collect(family: str, symbols: list[str]) -> tuple[list[dict], dict]:
     from smc import Candle
     trades, series = [], {}
@@ -107,7 +113,7 @@ def collect(family: str, symbols: list[str]) -> tuple[list[dict], dict]:
         candles = [Candle(symbol, "M15", r["timestamp"], r["open"], r["high"],
                           r["low"], r["close"]) for r in rows]
         costs = load_costs(SPECS, symbol, None)
-        spread = _median_spread(medians, symbol, float(costs["spread"]))
+        spread = _spread_price(medians, symbol, costs)  # price units
         found = rule_trades(candles,
                             costs={"spread": spread, "slippage_side": spread})
         series[symbol] = rows
@@ -285,6 +291,11 @@ def _selftest() -> int:
           _median_spread({"Boom_500_Index": 74.0}, "Boom 500 Index", 538.0) == 74.0
           and _median_spread({"EURUSD": 15.0}, "EURUSD", 9.0) == 15.0
           and _median_spread({}, "XAUUSD", 59.0) == 59.0)
+    check("spread points converted to price by instrument point",
+          abs(_spread_price({"EURUSD": 2.0}, "EURUSD",
+                            {"spread": 15.0, "point": 1e-05}) - 2e-05) < 1e-18
+          and abs(_spread_price({"Boom_500_Index": 74.0}, "Boom 500 Index",
+                                {"spread": 538.0, "point": 0.001}) - 0.074) < 1e-12)
     print(f"{failures} failure(s)")
     return 0 if failures == 0 else 1
 
