@@ -77,5 +77,24 @@ for kwargs, name in [
     except ValueError:
         check(name, True)
 
+try:
+    size_position(10_000, 1.1000, 1.0950, limits,
+                  tick_size=float("nan"), tick_value=1.0)
+    check("NaN tick_size raises", False)
+except ValueError:
+    check("NaN tick_size raises", True)
+
+try:
+    validate_limits(RiskLimits(max_risk_pct=float("inf")))
+    check("infinite max_risk_pct refused", False)
+except ValueError:
+    check("infinite max_risk_pct refused", True)
+
+try:
+    validate_limits(RiskLimits(max_drawdown_pct=float("nan")))
+    check("NaN drawdown refused", False)
+except ValueError:
+    check("NaN drawdown refused", True)
+
 print(f"{len(failures)} failure(s)")
 raise SystemExit(1 if failures else 0)
