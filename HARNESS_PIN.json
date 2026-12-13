@@ -1,11 +1,13 @@
 {
-  "harness_commit": "6afd9733eea17def41f23b871fd78bb6a58b6734",
+  "harness_commit": "04cfb01df95f5d48e5a594419f3ca34a11c216b5",
   "harness_files_sha256": {
-    "fincept-qt/scripts/custom/tools/research_stats.py": "eccbaaea5848e1f8169082e1a491772c44af3c1593956c8c520bb082db4b0518",
-    "fincept-qt/scripts/custom/tools/calibration_frequency.py": "e0a546c72eae5f7e1c252e5339f1badcfffa173f86fd89357f4db836fdda2bc9",
+    "fincept-qt/scripts/custom/tools/research_stats.py": "8f406f49de044b53d9944841314b7994f2a1fa799b8ec8b67c796ef0baddbeed",
+    "fincept-qt/scripts/custom/tools/calibration_frequency.py": "f39ee8a136d469d5b64858e363f0fb133c7f61c69d49de3f22d8cd2c282fa144",
     "fincept-qt/scripts/custom/tools/freeze_protocol.py": "869128b435c1ba28695ccf0a216f958fa203279792e662719b73271a6c8224ed",
-    "fincept-qt/scripts/custom/tools/path_guard.py": "3ca3653a0b301a2dec16e3ce42a10a62c2c9c100bcf2e003abc92fbbaba4d5be",
-    "fincept-qt/scripts/custom/tools/trade_pipeline.py": "cf3c295380732dcffedcfcd0ffbd2b21c63fc3bdca338b220ee843d15c56da17",
+    "fincept-qt/scripts/custom/tools/path_guard.py": "fabd09773f1bdde17a94394133fa59faaa1222d9618c571e3ee8c5ce7694ee08",
+    "fincept-qt/scripts/custom/tools/trade_pipeline.py": "382f6e75f2fc59973559bc6be1194c59e60ddf42921bb4622a05168a4b5faf7b",
+    "fincept-qt/scripts/custom/tools/validation_reader.py": "45f18870479ab02181462d22916e36373f277a83ad106f075baf93f08ab348d5",
+    "fincept-qt/scripts/custom/tools/write_journal.py": "01dfe3faf05401116a5f9ecfd94e585bb0def52cc06b01a9ca7daeb4435204c2",
     "pinned_engine/smc.py": "d1f8d0c948e8fb272c6dafb8207182de934e562f2bc537a960e4f379616ef367",
     "pinned_engine/smc_lifecycle.py": "8bdef496eefc9a808afd4edcea0ca7512d3bd2152460222de4fe603e027502df"
   },
@@ -33,5 +35,14 @@
     "canonical_sha256": "30f1f9bb68839368e503df57d61e44a4f2b07e450dab5a17de9bbbdc5e66081a"
   },
   "date_utc": "2026-12-13",
-  "reviewed_by": "PENDING - independent review not yet performed"
+  "reviewed_by": "PENDING - independent review not yet performed",
+  "order_block_selection": "legacy order_blocks for the golden reproduction; strict lifecycle is opt-in",
+  "review_history": [
+    {
+      "reviewer": "independent subagent",
+      "session": "ses_d91342e57ffexngenPW4tiduzC",
+      "date_utc": "2026-12-13",
+      "verdict": "4 PASS, 5 PARTIAL, 3 FAIL - not passed"
+    }
+  ]
 }
