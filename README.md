@@ -240,3 +240,12 @@ Questions: [support@fincept.in](mailto:support@fincept.in) · [Terms](https://fi
 ⭐ **Star** · 🔄 **Share** · 🤝 **Contribute**
 
 </div>
+
+---
+
+## This fork (Jordyy006)
+
+Personal research fork of Fincept Terminal (AGPL-3.0), maintained by
+Jordyy006 since December 2026. See `FORK.md`. Validation result
+(PRE-FNCPT-001, 2026-12-13): **NO_EDGE** — aucun avantage statistique
+démontré pour la règle SMC étudiée.
