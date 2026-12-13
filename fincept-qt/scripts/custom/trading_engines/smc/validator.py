@@ -28,6 +28,8 @@ from __future__ import annotations
 
 from typing import Sequence
 
+from zone_select import select_obs, validate_mode
+
 VALID = "VALID"
 CAUTION = "CAUTION"
 REJECT = "REJECT"
@@ -35,12 +37,14 @@ REJECT = "REJECT"
 _RANK = {VALID: 2, CAUTION: 1, REJECT: 0}
 
 
-def _check(candles, snap: dict, spec: dict, timeframe: str) -> tuple[str, list[str], list[str]]:
+def _check(candles, snap: dict, spec: dict, timeframe: str,
+          zone_mode: str = "legacy") -> tuple[str, list[str], list[str]]:
     """Return (status, reasons, blockers) for one timeframe.
 
     `blockers` only contains hard invalidations. Missing requirements are
     reported through `reasons` and downgrade the status to CAUTION.
     """
+    validate_mode(zone_mode)
     reasons: list[str] = []
     blockers: list[str] = []
     missing: list[str] = []
@@ -69,8 +73,13 @@ def _check(candles, snap: dict, spec: dict, timeframe: str) -> tuple[str, list[s
 
     zone_kind = req.get("zone")
     if zone_kind:
-        key = "order_blocks" if zone_kind == "order_block" else "fvgs"
-        if not snap.get(key):
+        # Order blocks follow the shared 02B-1b selection (all zones, no
+        # recency); FVG zones are unchanged in 02B-1b.
+        if zone_kind == "order_block":
+            present = bool(select_obs(snap, len(candles) - 1, zone_mode))
+        else:
+            present = bool(snap.get("fvgs"))
+        if not present:
             missing.append(f"no {zone_kind} zone")
         else:
             reasons.append(f"{zone_kind} zone present")
@@ -93,12 +102,14 @@ def _check(candles, snap: dict, spec: dict, timeframe: str) -> tuple[str, list[s
     return VALID, reasons, blockers
 
 
-def validate(candles_by_tf: dict[str, Sequence], snap_by_tf: dict[str, dict], spec: dict) -> dict:
+def validate(candles_by_tf: dict[str, Sequence], snap_by_tf: dict[str, dict], spec: dict,
+             zone_mode: str = "legacy") -> dict:
     """Validate a setup across timeframes.
 
     `candles_by_tf` / `snap_by_tf` map timeframe -> candles / analyze() output.
     The lowest timeframe present is the confirmation timeframe.
     """
+    validate_mode(zone_mode)
     if not snap_by_tf:
         return {"status": REJECT, "reasons": [], "blockers": ["no data"], "timeframes": {}}
 
@@ -109,7 +120,7 @@ def validate(candles_by_tf: dict[str, Sequence], snap_by_tf: dict[str, dict], sp
     per_tf = {}
     worst = VALID
     for tf in tf_order:
-        status, reasons, blockers = _check(candles_by_tf.get(tf, []), snap_by_tf[tf], spec, tf)
+        status, reasons, blockers = _check(candles_by_tf.get(tf, []), snap_by_tf[tf], spec, tf, zone_mode)
         per_tf[tf] = {"status": status, "reasons": reasons, "blockers": blockers}
         if _RANK[status] < _RANK[worst]:
             worst = status
@@ -133,7 +144,8 @@ ROLE_TIMEFRAMES = {
 
 
 def validate_roles(candles_by_tf: dict[str, Sequence], snap_by_tf: dict[str, dict],
-                   spec: dict, roles: dict[str, str] | None = None) -> dict:
+                   spec: dict, roles: dict[str, str] | None = None,
+                   zone_mode: str = "legacy") -> dict:
     """Hierarchical view of the same rules: one status per role.
 
     Unlike validate(), a missing timeframe is an explicit CAUTION for its role
@@ -141,6 +153,7 @@ def validate_roles(candles_by_tf: dict[str, Sequence], snap_by_tf: dict[str, dic
     the confluence engine can distinguish a context problem from a trigger one.
     """
     roles = roles or ROLE_TIMEFRAMES
+    validate_mode(zone_mode)
     per_role: dict[str, dict] = {}
     missing: list[str] = []
     for role, tf in roles.items():
@@ -149,7 +162,7 @@ def validate_roles(candles_by_tf: dict[str, Sequence], snap_by_tf: dict[str, dic
                               "reasons": [f"{tf} missing"], "blockers": []}
             missing.append(tf)
             continue
-        status, reasons, blockers = _check(candles_by_tf.get(tf, []), snap_by_tf[tf], spec, tf)
+        status, reasons, blockers = _check(candles_by_tf.get(tf, []), snap_by_tf[tf], spec, tf, zone_mode)
         per_role[role] = {"timeframe": tf, "status": status,
                           "reasons": reasons, "blockers": blockers}
 

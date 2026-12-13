@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, fields
 
 from mtf import analyze_mtf
 from smc import Candle, analyze
+from zone_select import select_obs
 
 DISCLAIMER = ("SMC confluence is a rule-based heuristic, not a validated "
               "statistical edge. Confirm with backtested data before risking capital.")
@@ -35,6 +36,11 @@ class ScanFilters:
     recent_bars: int = 20
     min_score: float = 0.0
     max_results: int = 0
+    ob_mode: str = "legacy"                 # "legacy" | "strict" (02B-1a lifecycle)
+
+    def __post_init__(self):
+        if self.ob_mode not in ("legacy", "strict"):
+            raise ValueError(f"unknown ob_mode {self.ob_mode!r}")
 
     @classmethod
     def from_dict(cls, row: dict | None) -> "ScanFilters":
@@ -69,7 +75,7 @@ def evaluate_symbol(symbol: str, candles_by_tf: dict, filters: ScanFilters) -> d
 
     structure = _recent(snap.get("structure", []), last, filters.recent_bars, "index")
     fvgs = _recent(snap.get("fvgs", []), last, filters.recent_bars, "created_index")
-    obs = _recent(snap.get("order_blocks", []), last, filters.recent_bars, "created_index")
+    obs = select_obs(snap, last, filters.ob_mode, filters.recent_bars)
     displacement = [i for i in snap.get("displacement", []) if i >= last - max(1, filters.recent_bars)]
     liquidity = snap.get("liquidity", {})
     sweep = bool(liquidity.get("swept_high") or liquidity.get("swept_low"))
