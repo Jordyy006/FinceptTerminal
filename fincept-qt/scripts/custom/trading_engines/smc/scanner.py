@@ -18,7 +18,8 @@ from mtf import analyze_mtf
 from smc import Candle, analyze
 
 DISCLAIMER = ("SMC confluence is a rule-based heuristic, not a validated "
-              "statistical edge. Confirm with backtested data before risking capital.")
+              "statistical edge. Confirm with backtested data before risking capital. "
+              "aucun avantage statistique démontré (validation PRE-FNCPT-001 : NO_EDGE).")
 
 
 @dataclass
@@ -175,4 +176,5 @@ def notification_text(matches: list[dict], max_lines: int = 8) -> dict:
     extra = len(matches) - len(lines)
     if extra > 0:
         lines.append(f"... and {extra} more")
+    lines.append(DISCLAIMER)
     return {"title": f"SMC scan: {len(matches)} setup(s)", "message": "\n".join(lines)}

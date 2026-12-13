@@ -16,6 +16,10 @@ import hashlib
 from datetime import datetime, timezone
 
 HIERARCHY = ("H4", "H1", "M15", "M5", "M1")
+
+DISCLAIMER = ("SMC verdicts are rule-based heuristics — VALID means rule "
+              "coherence only, never a signal. aucun avantage statistique "
+              "démontré (validation PRE-FNCPT-001 : NO_EDGE).")
 CONTROL_EVENTS = ("LEVEL_BREACH", "STRUCTURE_CONTRADICTION", "HTF_INVALIDATION")
 
 SCENARIOS = ("structural_context", "setup_formation", "execution_confirmation",
@@ -400,6 +404,7 @@ def qualify_instrument(instrument: dict, policy: dict, now: datetime) -> dict | 
         "next_expected": next_expected,
         "validator_verdict": validator_verdict,
         "mtf_verdict": mtf_verdict,
+        "disclaimer": DISCLAIMER,
         "context_hash": instrument.get("context_hash") or (context or {}).get("context_hash"),
         "as_of": instrument.get("as_of"),
         "data_missing": (context.get("data_quality") or {}).get("missing_timeframes") or [],

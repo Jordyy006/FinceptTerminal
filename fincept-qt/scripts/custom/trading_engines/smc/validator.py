@@ -34,6 +34,10 @@ REJECT = "REJECT"
 
 _RANK = {VALID: 2, CAUTION: 1, REJECT: 0}
 
+DISCLAIMER = ("SMC verdicts are rule-based heuristics — VALID means rule "
+              "coherence only, never a signal. aucun avantage statistique "
+              "démontré (validation PRE-FNCPT-001 : NO_EDGE).")
+
 
 def _check(candles, snap: dict, spec: dict, timeframe: str) -> tuple[str, list[str], list[str]]:
     """Return (status, reasons, blockers) for one timeframe.
@@ -100,7 +104,7 @@ def validate(candles_by_tf: dict[str, Sequence], snap_by_tf: dict[str, dict], sp
     The lowest timeframe present is the confirmation timeframe.
     """
     if not snap_by_tf:
-        return {"status": REJECT, "reasons": [], "blockers": ["no data"], "timeframes": {}}
+        return {"status": REJECT, "reasons": [], "blockers": ["no data"], "timeframes": {}, "disclaimer": DISCLAIMER}
 
     from mtf import timeframe_rank
 
@@ -120,6 +124,7 @@ def validate(candles_by_tf: dict[str, Sequence], snap_by_tf: dict[str, dict], sp
         "timeframes": per_tf,
         "reasons": per_tf[confirm_tf]["reasons"],
         "blockers": per_tf[confirm_tf]["blockers"],
+        "disclaimer": DISCLAIMER,
     }
 
 
@@ -155,4 +160,5 @@ def validate_roles(candles_by_tf: dict[str, Sequence], snap_by_tf: dict[str, dic
 
     statuses = [entry["status"] for entry in per_role.values()]
     worst = min(statuses, key=lambda status: _RANK[status]) if statuses else REJECT
-    return {"status": worst, "roles": per_role, "missing": missing}
+    return {"status": worst, "roles": per_role, "missing": missing,
+            "disclaimer": DISCLAIMER}

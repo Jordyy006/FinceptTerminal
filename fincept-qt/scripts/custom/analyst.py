@@ -61,6 +61,7 @@ from monitor_qualification import qualify as qualify_monitor  # noqa: E402
 from research_workspace import ResearchWorkspace, default_path as workspace_default_path  # noqa: E402
 from risk import RiskLimits, check_limits, size_position  # noqa: E402
 from scanner import ScanFilters, scan  # noqa: E402
+from validator import DISCLAIMER as SMC_DISCLAIMER  # noqa: E402
 from store import JournalStore  # noqa: E402
 
 COMMANDS = {
@@ -339,6 +340,7 @@ def cmd_research_validate(args) -> dict:
     reports = {args.agent: {"payload": payload, "validation": validation}}
     red_team = deterministic_red_team(context, reports)
     return {"validation": validation, "red_team": red_team,
+            "disclaimer": SMC_DISCLAIMER,
             "decision": synthesize(context, reports, red_team)}
 
 
@@ -410,7 +412,7 @@ def cmd_research_evaluate(args) -> dict:
     cross = cross_examine(context, reports)
     findings = red_team + cross["findings"]
     decision = synthesize(context, reports, findings)
-    return {"decision": decision,
+    return {"decision": decision, "disclaimer": SMC_DISCLAIMER,
             "red_team": findings,
             "cross_examination": cross,
             "agent_trace": decision["agent_trace"],
