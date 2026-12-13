@@ -50,8 +50,9 @@ def select_obs(snap: dict, last_index: int, zone_mode: str = "legacy",
     states = {}
     for row in lifecycle:
         block_row = _get(row, "block", {}) or {}
+        raw_origin = _get(block_row, "origin_index", -1)
         key = (str(_get(block_row, "direction", "")),
-               int(_get(block_row, "origin_index", -1) or -1))
+               -1 if raw_origin is None else int(raw_origin))
         states[key] = _get(row, "state")
     floor = last_index - max(1, recent_bars) if recent_bars else None
     blocks = snap.get("order_blocks_unique")
@@ -63,7 +64,8 @@ def select_obs(snap: dict, last_index: int, zone_mode: str = "legacy",
                   for zone in legacy]
     kept = []
     for block in blocks:
-        origin = int(_get(block, "origin_index", -1) or -1)
+        raw_origin = _get(block, "origin_index", -1)
+        origin = -1 if raw_origin is None else int(raw_origin)
         if floor is not None and origin < floor:
             continue
         key = (str(_get(block, "direction", "")), origin)

@@ -59,5 +59,18 @@ legacy = select_obs(snap_with(rows), 30, "legacy")
 check("legacy mode unchanged (both zones)",
       [b["direction"] for b in legacy] == ["bullish", "bearish"])
 
+snap0 = {
+    "order_blocks": [],
+    "order_blocks_unique": [
+        {"direction": "bullish", "origin_index": 0, "low": 1.0, "high": 2.0},
+    ],
+    "zone_lifecycle": [
+        {"block": {"direction": "bullish", "origin_index": 0}, "state": "active"},
+    ],
+}
+kept0 = select_obs(snap0, 5, "strict", recent_bars=5)
+check("origin_index 0 kept at recency boundary (floor 0)",
+      [(b["direction"], b["origin_index"]) for b in kept0] == [("bullish", 0)])
+
 print(f"{len(failures)} failure(s)")
 raise SystemExit(1 if failures else 0)
