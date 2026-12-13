@@ -1,0 +1,49 @@
+{
+  "read_utc": "2026-12-13T14:42:17.768687+00:00",
+  "validation_start_utc": "2026-06-13T10:07:30+00:00",
+  "validation_end_utc": "2026-12-12T09:45:00+00:00",
+  "risk_pct": 0.0025,
+  "drawdown_limit_r": 40.0,
+  "noise": {
+    "simulations": 5000,
+    "seed": 20261212,
+    "rng": "numpy.random.default_rng (PCG64)",
+    "numpy": "2.4.6",
+    "python": "3.11.9"
+  },
+  "convention": {
+    "wait": 20,
+    "hold": 20,
+    "atr_period": 14,
+    "stop_buffer": 0.25,
+    "target_r": 2.0,
+    "seed": 20261212,
+    "min_index": 60
+  },
+  "overall_status_rule": "EDGE only if both primary families EDGE",
+  "families": {
+    "synthetic": {
+      "trades": 4526,
+      "mean_r": -0.09633612585666454,
+      "lower_bound_1malpha": -0.13445250998416267,
+      "noise_p95": -0.057201795817839435,
+      "drawdown_r": -462.6031796000534,
+      "alpha": 0.025,
+      "status": "NO_EDGE",
+      "passes": false,
+      "family": "synthetic"
+    },
+    "real": {
+      "trades": 2215,
+      "mean_r": -0.39487304856632616,
+      "lower_bound_1malpha": -0.4881193844183119,
+      "noise_p95": -0.3655345381412283,
+      "drawdown_r": -878.7229671090157,
+      "alpha": 0.025,
+      "status": "NO_EDGE",
+      "passes": false,
+      "family": "real"
+    }
+  },
+  "overall_status": "NO_EDGE"
+}
