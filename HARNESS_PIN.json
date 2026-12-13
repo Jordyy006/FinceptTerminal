@@ -1,5 +1,5 @@
 {
-  "harness_commit": "c15a61d9e90950a06488d68783169532ffcef767",
+  "harness_commit": "59033dc5cdf390ed080a403821b311f2b016aa16",
   "harness_files_sha256": {
     "fincept-qt/scripts/custom/tools/research_stats.py": "8f406f49de044b53d9944841314b7994f2a1fa799b8ec8b67c796ef0baddbeed",
     "fincept-qt/scripts/custom/tools/calibration_frequency.py": "786b7ae2b6f6f6709625c3ca75af76a96438e85fc88ed4e936f5f2f9046d3288",
@@ -8,7 +8,7 @@
     "fincept-qt/scripts/custom/tools/trade_pipeline.py": "382f6e75f2fc59973559bc6be1194c59e60ddf42921bb4622a05168a4b5faf7b",
     "fincept-qt/scripts/custom/tools/validation_reader.py": "45f18870479ab02181462d22916e36373f277a83ad106f075baf93f08ab348d5",
     "fincept-qt/scripts/custom/tools/write_journal.py": "752f15dd4a20e9139e4567986c2a7c59b25d4922d4e75d02f6d337bbb725c731",
-    "fincept-qt/scripts/custom/tools/run_validation.py": "9aca1fb462adbd344ff7f33a281fbd91ac64171927f8bd2a6533440433699de9",
+    "fincept-qt/scripts/custom/tools/run_validation.py": "94caef5d7a65194b338aa72cf14b245f52d147bd332ce5b16bdf47ef9f2b4c3c",
     "pinned_engine/smc.py": "d1f8d0c948e8fb272c6dafb8207182de934e562f2bc537a960e4f379616ef367",
     "pinned_engine/smc_lifecycle.py": "8bdef496eefc9a808afd4edcea0ca7512d3bd2152460222de4fe603e027502df"
   },
@@ -36,7 +36,7 @@
     "canonical_sha256": "30f1f9bb68839368e503df57d61e44a4f2b07e450dab5a17de9bbbdc5e66081a"
   },
   "date_utc": "2026-12-13",
-  "reviewed_by": "independent subagent, session ses_d904940adffeW4pd5JVtZduKQJ, 2026-12-13, runner re-review R1-R10 PASS, verdict PASSED conditional on pin/journal update",
+  "reviewed_by": "independent subagent, session ses_d9026c70cffe3GilaEQur9nfyY, 2026-12-13, units-fix re-review U1-U6 PASS, verdict PASSED conditional on pin/journal update",
   "order_block_selection": "legacy order_blocks for the golden reproduction; strict lifecycle is opt-in",
   "review_history": [
     {
@@ -56,6 +56,12 @@
       "session": "ses_d904940adffeW4pd5JVtZduKQJ",
       "date_utc": "2026-12-13",
       "verdict": "runner R1-R10 PASS - PASSED conditional on pin/journal update; pin updated in this commit"
+    },
+    {
+      "reviewer": "independent subagent",
+      "session": "ses_d9026c70cffe3GilaEQur9nfyY",
+      "date_utc": "2026-12-13",
+      "verdict": "units fix U1-U6 PASS - PASSED conditional on pin/journal update; pin updated in this commit"
     }
   ],
   "runner_conventions": {
@@ -66,6 +72,7 @@
     "swap": "signed terminal swap, once per UTC date change spanned by the 20-bar hold",
     "overall_status": "EDGE only if both primary families EDGE (protocol section 8 is per-test)",
     "detection": "full series, trades kept inside the validation window with full 20-bar hold (golden method)",
-    "preconditions": "PRE-FNCPT-001_ADDENDUM_20261213.md (voided accidental execution, rerun conditions)"
+    "preconditions": "PRE-FNCPT-001_ADDENDUM_20261213.md (voided accidental execution, rerun conditions)",
+    "spread_conversion": "median spread points x instrument point = price (protocol section 5)"
   }
 }
