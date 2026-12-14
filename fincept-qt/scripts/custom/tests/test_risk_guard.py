@@ -184,5 +184,25 @@ try:
 except ValueError:
     check("invalid limits refused inside size_position", True)
 
+healthy = {"equity": 10000.0, "peak_equity": 10000.0}
+for bad_limits, name in [
+    (RiskLimits(max_daily_loss_pct=float("nan")), "NaN daily limit refused in check_limits"),
+    (RiskLimits(max_risk_pct=True), "bool risk pct refused in check_limits"),
+    (RiskLimits(max_drawdown_pct=float("inf")), "infinite drawdown refused in check_limits"),
+    (RiskLimits(max_risk_pct="1"), "string risk pct refused in check_limits"),
+]:
+    res = check_limits(healthy, bad_limits, new_risk=10.0)
+    check(name, res["ok"] is False)
+res = check_limits(healthy, None)
+check("None limits refused in check_limits", res["ok"] is False)
+try:
+    size_position(10_000, 1.1000, 1.0950, None, tick_size=0.00001, tick_value=1.0)
+    check("None limits refused in size_position", False)
+except ValueError:
+    check("None limits refused in size_position", True)
+res = check_limits({"equity": 1e308, "peak_equity": 1e308},
+                   RiskLimits(max_risk_pct=1e308), new_risk=1e308)
+check("non-finite risk budget refused in check_limits", res["ok"] is False)
+
 print(f"{len(failures)} failure(s)")
 raise SystemExit(1 if failures else 0)
