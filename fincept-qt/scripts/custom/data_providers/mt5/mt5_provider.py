@@ -289,35 +289,62 @@ def server_offset_minutes(server_epoch_s: float, utc_now_epoch_s: float) -> floa
     return (float(server_epoch_s) - float(utc_now_epoch_s)) / 60.0
 
 
-def _server_offset(mt5) -> dict:
-    """Best-effort offset from the first visible symbol tick (read-only).
+_PROBE_PREFERRED = ("EURUSD", "GBPUSD", "XAUUSD", "Volatility 75 Index")
+_PROBE_MAX_SCAN = 50
 
-    Returns {} when no tick is available. Never raises, never calls
-    symbol_select (invisible symbols stay refused by design).
+
+def _probe_order(names):
+    """Preferred liquid names first (if present), then the rest in order."""
+    seen = set()
+    ordered = []
+    for name in _PROBE_PREFERRED:
+        if name in names and name not in seen:
+            ordered.append(name)
+            seen.add(name)
+    for name in names:
+        if name not in seen:
+            ordered.append(name)
+            seen.add(name)
+    return ordered
+
+
+def _server_offset(mt5) -> dict:
+    """Bounded scan for a fresh tick (read-only, no symbol_select).
+
+    Tries preferred symbols first, then visible symbols in catalog order,
+    up to _PROBE_MAX_SCAN tick probes. A stale tick never yields
+    server_offset_min; when nothing fresh is found, the most recent tick
+    seen is reported with its age. Never raises.
     """
     try:
-        for s in mt5.symbols_get(group="*") or []:
-            if not bool(_sg(s, "visible", False)):
-                continue
-            symbol_name = _sg(s, "name", "")
+        rows = mt5.symbols_get(group="*") or []
+        visible = [_sg(s, "name", "") for s in rows
+                   if bool(_sg(s, "visible", False))]
+        now_utc = datetime.now(timezone.utc).timestamp()
+        best = None
+        probes = 0
+        for symbol_name in _probe_order(visible):
+            if probes >= _PROBE_MAX_SCAN:
+                break
+            probes += 1
             tick = mt5.symbol_info_tick(symbol_name)
             t = _sg(tick, "time", 0) if tick is not None else 0
-            if t:
-                now_utc = datetime.now(timezone.utc).timestamp()
-                age_s = now_utc - float(t)
-                fresh = abs(age_s) <= 300
-                result = {"server_offset_symbol": symbol_name,
-                          "server_offset_tick_epoch": int(t),
-                          "server_offset_tick_age_s": round(age_s, 1),
-                          "server_offset_measured_utc": _iso(int(now_utc))}
-                if fresh:
-                    result["server_offset_min"] = server_offset_minutes(t, now_utc)
-                    result["server_time_utc"] = _iso(t)
-                return result
-            continue
+            if not t:
+                continue
+            age_s = now_utc - float(t)
+            candidate = {"server_offset_symbol": symbol_name,
+                         "server_offset_tick_epoch": int(t),
+                         "server_offset_tick_age_s": round(age_s, 1),
+                         "server_offset_measured_utc": _iso(int(now_utc))}
+            if abs(age_s) <= 300:
+                candidate["server_offset_min"] = server_offset_minutes(t, now_utc)
+                candidate["server_time_utc"] = _iso(t)
+                return candidate
+            if best is None or abs(age_s) < abs(best["server_offset_tick_age_s"]):
+                best = candidate
+        return best or {}
     except Exception:
         return {}
-    return {}
 
 
 def symbols(group: str = "*", visible_only: bool = False) -> dict:
