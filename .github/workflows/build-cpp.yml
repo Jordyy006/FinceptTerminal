@@ -95,6 +95,7 @@ jobs:
           set -euo pipefail
           PY="$(command -v python3 || command -v python)"
           "$PY" --version
+          "$PY" -m pip install --quiet numpy
           for t in tests/smoke.py trading_engines/smc/test_smc.py tests/test_overlay.py \
                    tests/test_replay_session.py tests/test_performance.py tests/test_mt5_sync.py \
                    tests/test_scanner.py tests/test_reliability.py tests/test_mtf_hierarchy.py \
@@ -103,7 +104,7 @@ jobs:
                    tests/test_intel_hub.py tests/test_workspace.py \
                    tests/test_research_workflow.py tests/test_mt5_batch.py \
                    tests/test_monitor_events.py tests/test_monitor_qualification.py \
-                   tests/test_no_edge_cpp.py tests/test_risk_guard.py tests/test_disclaimers.py tests/test_mt5_offset.py tests/test_zone_select_identity.py tests/test_validator_zone_mode.py tests/test_scanner_ob_mode.py tests/test_harness_lock.py tests/test_provenance.py tests/test_monitor_guard.py; do
+                   tests/test_no_edge_cpp.py tests/test_risk_guard.py tests/test_disclaimers.py tests/test_mt5_offset.py tests/test_zone_select_identity.py tests/test_validator_zone_mode.py tests/test_scanner_ob_mode.py tests/test_harness_lock.py tests/test_provenance.py tests/test_smc_lifecycle.py tests/test_monitor_guard.py; do
             echo "===== $t ====="
             "$PY" "$t"
           done
