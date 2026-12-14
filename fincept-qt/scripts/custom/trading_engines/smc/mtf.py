@@ -683,6 +683,11 @@ def confluence(candles_by_tf: dict, as_of=None, category: str = "fx", spec: dict
     }
 
 
+DISCLAIMER = ("SMC verdicts are rule-based heuristics — VALID means rule "
+              "coherence only, never a signal. aucun avantage statistique "
+              "démontré (validation PRE-FNCPT-001 : NO_EDGE).")
+
+
 def analyze_mtf(candles_by_tf: dict, as_of=None, category: str = "fx",
                 spec: dict | None = None) -> dict:
     """Analyze several timeframes at one UTC instant.
@@ -698,5 +703,7 @@ def analyze_mtf(candles_by_tf: dict, as_of=None, category: str = "fx",
                 "execution": {"status": "CAUTION", "reasons": ["no data"]},
                 "divergences": [], "corrections": [], "contradictions": [],
                 "invalidations": [], "missing": list(HIERARCHY),
-                "reasons": ["no data"], "blockers": ["no data"]}
-    return confluence(candles_by_tf, as_of=as_of, category=category, spec=spec)
+                "reasons": ["no data"], "blockers": ["no data"], "disclaimer": DISCLAIMER}
+    result = confluence(candles_by_tf, as_of=as_of, category=category, spec=spec)
+    result["disclaimer"] = DISCLAIMER
+    return result

@@ -155,7 +155,7 @@ AGENT_SPECS = {
         "role": "Final Decision Synthesizer",
         "instructions": "Produce the final report: context, scenarios, risk, invalidations, red-team findings, "
                         "sources and a conclusion. The engine verdict is quoted unchanged.",
-        "rules": "Never output a probability. VALID means rule coherence, not profitability.",
+        "rules": "Never output a probability. VALID means rule coherence, not profitability. aucun avantage statistique démontré (validation PRE-FNCPT-001 : NO_EDGE).",
         "allowed_data": ["instrument", "as_of", "smc.mtf", "data_quality"],
     },
 }
@@ -910,7 +910,7 @@ def synthesize(context: dict, reports: dict, red_team_findings: list[dict]) -> d
         "insufficient_evidence": insufficient,
         "context_hash": context.get("context_hash"),
         "limitations": [
-            "SMC VALID means rule coherence, not profitability.",
+            "SMC VALID means rule coherence, not profitability. aucun avantage statistique démontré (validation PRE-FNCPT-001 : NO_EDGE).",
             "No probability is produced by this report.",
         ],
     }
