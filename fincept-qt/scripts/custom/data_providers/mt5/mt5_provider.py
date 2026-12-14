@@ -280,9 +280,11 @@ def _symbol_row(s) -> dict:
 def server_offset_minutes(server_epoch_s: float, utc_now_epoch_s: float) -> float:
     """MT5 server clock minus UTC in minutes, from epoch seconds.
 
-    Measured at poll time from a tick server time against the local UTC
-    clock. Never assumed and never applied globally: brokers differ
-    (Deriv measured 0 on 2026-12-10 for that terminal/date only).
+    Measured at poll time from a tick timestamp against the local UTC
+    clock. MT5 timestamp semantics are broker/terminal specific (MQL5
+    docs say UTC, practitioner reports say broker server time): never
+    assume, never apply globally (Deriv measured 0 on 2026-12-10 for
+    that terminal/date only).
     """
     return (float(server_epoch_s) - float(utc_now_epoch_s)) / 60.0
 
@@ -302,11 +304,16 @@ def _server_offset(mt5) -> dict:
             t = _sg(tick, "time", 0) if tick is not None else 0
             if t:
                 now_utc = datetime.now(timezone.utc).timestamp()
-                return {"server_offset_min": server_offset_minutes(t, now_utc),
-                        "server_time_utc": _iso(t),
-                        "server_offset_symbol": symbol_name,
-                        "server_offset_tick_epoch": int(t),
-                        "server_offset_measured_utc": _iso(int(now_utc))}
+                age_s = now_utc - float(t)
+                fresh = abs(age_s) <= 300
+                result = {"server_offset_symbol": symbol_name,
+                          "server_offset_tick_epoch": int(t),
+                          "server_offset_tick_age_s": round(age_s, 1),
+                          "server_offset_measured_utc": _iso(int(now_utc))}
+                if fresh:
+                    result["server_offset_min"] = server_offset_minutes(t, now_utc)
+                    result["server_time_utc"] = _iso(t)
+                return result
             continue
     except Exception:
         return {}
