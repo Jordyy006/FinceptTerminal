@@ -8,9 +8,11 @@ SMC libraries are used only to cross-check detections.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, List, Optional, Sequence
+
+from smc_lifecycle import unique_order_blocks, zone_lifecycle
 
 
 @dataclass(frozen=True)
@@ -266,10 +268,15 @@ def session_of(timestamp: str, category: str = "fx") -> str:
 
 
 def analyze(candles: Sequence[Candle], left: int = 2, right: int = 2) -> dict:
-    """Full SMC snapshot for one timeframe."""
+    """Full SMC snapshot for one timeframe.
+
+    The historical fields are unchanged. `order_blocks_unique` and
+    `zone_lifecycle` are additive: no consumer reads them yet, and
+    `order_blocks` / `fvgs` keep their legacy behaviour.
+    """
     swings = swing_points(candles, left, right)
     structure = market_structure(candles, left, right)
-    return {
+    out = {
         "swings": swings,
         "structure": structure,
         "order_blocks": order_blocks(candles, structure),
@@ -279,3 +286,8 @@ def analyze(candles: Sequence[Candle], left: int = 2, right: int = 2) -> dict:
         "displacement": displacement(candles),
         "session": session_of(candles[-1].timestamp) if candles else "other",
     }
+    blocks = unique_order_blocks(candles, structure)
+    out["smc_engine_version"] = "02B-1a"
+    out["order_blocks_unique"] = [asdict(block) for block in blocks]
+    out["zone_lifecycle"] = [asdict(zone_lifecycle(candles, block)) for block in blocks]
+    return out
