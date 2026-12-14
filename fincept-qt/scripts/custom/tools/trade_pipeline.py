@@ -193,15 +193,21 @@ def _selftest() -> int:
     check("embargo: no trade crosses the split",
           all(not crosses_split(t["entry_index"], t["entry_index"] + CONVENTION["hold"], split)
               for t in bounded))
+    import os as _os
+    from pathlib import Path as _Path
+    _snap = _os.environ.get("FINCEPT_SNAPSHOT_DIR")
     costs_row = load_costs(
-        r"C:\Users\Jordy\Documents\Production_Claude\SMC-LONG-HISTORY\account_and_instrument_specs.json",
+        _Path(_snap) / "account_and_instrument_specs.json",
         "Volatility 75 Index",
-        r"C:\Users\Jordy\Documents\Production_Claude\SMC-LONG-HISTORY\median_spreads.json")
+        _Path(_snap) / "median_spreads.json") if _snap else None
     paid = rule_trades(candles, costs={"spread": 2.0, "slippage_side": 0.5})
     check("costs lower the net result",
           bool(paid) and all(t["net_r"] < t["gross_r"] for t in paid))
-    check("costs come from the exported specs",
-          costs_row["point"] == 0.01 and costs_row["spread"] > 0, costs_row)
+    if costs_row is None:
+        print("SKIP costs come from the exported specs (FINCEPT_SNAPSHOT_DIR unset)")
+    else:
+        check("costs come from the exported specs",
+              costs_row["point"] == 0.01 and costs_row["spread"] > 0, costs_row)
     check("no trades gives an empty null", random_entry_means(candles, []) == [])
 
     print(f"{failures} failure(s)")

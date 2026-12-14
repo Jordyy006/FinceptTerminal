@@ -24,9 +24,15 @@ from path_guard import refuse_frozen
 from smc import Candle, analyze
 from smc_lifecycle import unique_order_blocks, zone_lifecycle
 
-BASE = Path(os.environ.get(
-    "FINCEPT_SNAPSHOT_DIR",
-    r"C:\Users\Jordy\Documents\Production_Claude\SMC-LONG-HISTORY"))
+def _snapshot_dir() -> Path:
+    env = os.environ.get("FINCEPT_SNAPSHOT_DIR")
+    if not env:
+        raise SystemExit(
+            "FINCEPT_SNAPSHOT_DIR is required (path to the exported candles snapshot)")
+    return Path(env)
+
+
+BASE = _snapshot_dir()
 CAL_START = datetime(2025, 12, 12, 14, 30, tzinfo=timezone.utc)
 CAL_END = datetime(2026, 6, 13, 0, 7, 30, tzinfo=timezone.utc)
 HOLD = 20

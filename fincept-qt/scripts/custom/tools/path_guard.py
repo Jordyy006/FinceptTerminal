@@ -20,9 +20,15 @@ import tempfile
 import time
 from pathlib import Path
 
-FROZEN_DIR = Path(os.environ.get(
-    "FINCEPT_FROZEN_DIR",
-    r"C:\Users\Jordy\Documents\Production_Claude\FinceptTerminal\docs\protocol"))
+def _default_frozen_dir() -> Path:
+    env = os.environ.get("FINCEPT_FROZEN_DIR")
+    if env:
+        return Path(env)
+    # Repo root is four parents above fincept-qt/scripts/custom/tools.
+    return Path(__file__).resolve().parents[4] / "docs" / "protocol"
+
+
+FROZEN_DIR = _default_frozen_dir()
 
 
 def refuse_frozen(path) -> Path:
@@ -94,7 +100,7 @@ def _selftest() -> int:
         failures += 1
     except PermissionError:
         print("PASS frozen directory refused")
-    allowed = refuse_frozen(Path(r"C:\Users\Jordy\Documents\Production_Claude\harness_out") / "x.json")
+    allowed = refuse_frozen(Path(tempfile.gettempdir()) / "harness_out" / "x.json")
     print("PASS external path accepted:", allowed)
     try:
         require_validation_unlock(Path(tempfile.gettempdir()) / "no_such_unlock_token")

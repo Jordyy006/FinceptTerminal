@@ -58,9 +58,15 @@ from path_guard import (consume_validation_unlock, refuse_frozen,
 from research_stats import summary
 from trade_pipeline import CONVENTION, load_costs, rule_trades
 
-SNAPSHOT = Path(os.environ.get(
-    "FINCEPT_SNAPSHOT_DIR",
-    r"C:\Users\Jordy\Documents\Production_Claude\SMC-LONG-HISTORY"))
+def _snapshot_dir() -> Path:
+    env = os.environ.get("FINCEPT_SNAPSHOT_DIR")
+    if not env:
+        raise SystemExit(
+            "FINCEPT_SNAPSHOT_DIR is required (path to the exported candles snapshot)")
+    return Path(env)
+
+
+SNAPSHOT = _snapshot_dir()
 EXPORTS = SNAPSHOT / "candles"
 SPECS = SNAPSHOT / "account_and_instrument_specs.json"
 MEDIANS = SNAPSHOT / "median_spreads.json"
