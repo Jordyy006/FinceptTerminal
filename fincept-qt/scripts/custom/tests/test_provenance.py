@@ -34,17 +34,26 @@ check("provenance selftest reports 0 failures",
       "0 failure(s)" in out.stdout)
 
 from provenance import (DEFAULT_CRITICAL_FILES, DEFAULT_ENGINE_FILES,  # noqa: E402
-                        binding_lines, compute_provenance)
+                        binding_lines, compute_provenance, pin_digest)
 
 tmp_root = Path(tempfile.mkdtemp(prefix="prov_integration_"))
 for rel in DEFAULT_CRITICAL_FILES + DEFAULT_ENGINE_FILES:
     dest = tmp_root / rel
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(REPO_ROOT / rel, dest)
+(tmp_root / ".gitignore").write_text("VALIDATION_UNLOCKED*\n", encoding="utf-8")
 for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "t@t.t"],
             ["git", "config", "user.name", "t"], ["git", "add", "-A"],
             ["git", "commit", "-qm", "init"]):
     subprocess.run(cmd, cwd=tmp_root, check=True, capture_output=True)
+
+cli = subprocess.run(
+    [sys.executable, str(CUSTOM / "tools" / "provenance.py"), "--repo",
+     str(REPO_ROOT), "--protocol", "PRE-FNCPT-002"],
+    capture_output=True, text=True, timeout=120)
+check("documented CLI works without --critical/--engine",
+      cli.returncode == 0 and "pin_sha256=" in cli.stdout
+      and "commit=" in cli.stdout)
 
 prov = compute_provenance(tmp_root, DEFAULT_CRITICAL_FILES, DEFAULT_ENGINE_FILES)
 check("integration provenance known and clean",
@@ -67,8 +76,31 @@ r = subprocess.run(
 check("tampered tree refused exit 2", r.returncode == 2)
 check("tamper refusal before consumption, nothing written",
       token.exists() and not (tmp_root / "out.json").exists())
-check("tamper refusal mentions provenance or dirty tree",
-      "pin_sha256" in r.stdout or "working tree" in r.stdout)
+check("dirty-tree refusal reason is explicit",
+      "working tree" in r.stdout)
+
+# Committed tamper: clean tree again, but the pin digest is stale.
+tp.write_text(tp.read_text(encoding="utf-8") + "\n# tamper committed\n",
+              encoding="utf-8")
+subprocess.run(["git", "add", "-A"], cwd=tmp_root, check=True, capture_output=True)
+subprocess.run(["git", "commit", "-qm", "tamper"], cwd=tmp_root, check=True,
+               capture_output=True)
+prov2 = compute_provenance(tmp_root, DEFAULT_CRITICAL_FILES, DEFAULT_ENGINE_FILES)
+check("committed tamper: clean tree, new commit",
+      prov2["working_tree_clean"] and prov2["harness_commit"] != prov["harness_commit"])
+token2 = tmp_root / "VALIDATION_UNLOCKED_committed"
+token2.write_text(
+    f"protocol=PRE-FNCPT-002\ncommit={prov2['harness_commit']}\n"
+    f"pin_sha256={pin_digest(prov)}\n", encoding="utf-8")
+r2 = subprocess.run(
+    [sys.executable, str(runner), "--unlock", str(token2),
+     "--bind-commit", prov2["harness_commit"], "--protocol", "PRE-FNCPT-002",
+     "--out", str(tmp_root / "out2.json")],
+    capture_output=True, text=True, timeout=180, env=clean_env)
+check("stale pin hash refused exit 2", r2.returncode == 2)
+check("hash refusal reason is explicit", "pin_sha256" in r2.stdout)
+check("hash-refused token unconsumed, nothing written",
+      token2.exists() and not (tmp_root / "out2.json").exists())
 
 print(f"{len(failures)} failure(s)")
 raise SystemExit(1 if failures else 0)

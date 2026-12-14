@@ -169,8 +169,9 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.selftest:
         return _selftest()
-    if not args.protocol or not args.critical:
-        parser.error("--protocol and --critical are required (or use --selftest)")
+    if not args.protocol:
+        parser.error("--protocol is required (or use --selftest); "
+                     "--critical/--engine default to the runner lists")
     prov = compute_provenance(args.repo, args.critical or DEFAULT_CRITICAL_FILES,
                               DEFAULT_ENGINE_FILES if args.engine is None
                               else args.engine)
