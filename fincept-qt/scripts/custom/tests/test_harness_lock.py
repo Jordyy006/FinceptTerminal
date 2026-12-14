@@ -71,7 +71,7 @@ runner = CUSTOM / "tools" / "run_validation.py"
 clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
 missing = subprocess.run(
     [sys.executable, str(runner), "--unlock", str(tmp / "no_such_token"),
-     "--bind-commit", "abc123"],
+     "--protocol", "PRE-FNCPT-001", "--bind-commit", "abc123"],
     capture_output=True, text=True, timeout=120, env=clean_env)
 check("runner without token exits 2", missing.returncode == 2)
 
@@ -89,6 +89,7 @@ except PermissionError:
 
 refused = subprocess.run(
     [sys.executable, str(runner), "--unlock", str(dummy),
+     "--protocol", "PRE-FNCPT-001",
      "--bind-commit", prov["harness_commit"], "--out", str(frozen_out)],
     capture_output=True, text=True, timeout=120, env=clean_env)
 check("runner frozen-segment output exits 2", refused.returncode == 2)
@@ -103,6 +104,7 @@ mismatch_token.write_text("\n".join(binding_lines(prov, "PRE-FNCPT-001")) + "\n"
 ok_out = tmp / "ok_out.json"
 mismatch = subprocess.run(
     [sys.executable, str(runner), "--unlock", str(mismatch_token),
+     "--protocol", "PRE-FNCPT-001",
      "--bind-commit", prov["harness_commit"],
      "--pin-sha256", "0" * 64, "--out", str(ok_out)],
     capture_output=True, text=True, timeout=120, env=clean_env)
