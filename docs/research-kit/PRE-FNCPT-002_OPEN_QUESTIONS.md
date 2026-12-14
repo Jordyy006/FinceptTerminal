@@ -37,5 +37,5 @@
 ## Interdits rappelés
 
 Aucun gel sans les décisions 1–5 ; aucune lecture de validation 001 ou
-002 avant la porte unique ; aucun code d’ordre (D-6) ; aucun commit de ce
-brouillon sans revue du rapport FQI-002-01.
+brouillon commité pour revue (`d070216`) ; gel interdit
+avant les décisions 1–5 ci-dessus.
