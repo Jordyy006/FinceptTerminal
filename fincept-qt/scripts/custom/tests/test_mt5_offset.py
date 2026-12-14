@@ -111,5 +111,46 @@ try:
 finally:
     mt5_provider._mt5 = saved
 
+
+class FakeCatalog:
+    def __init__(self, ticks):
+        self.ticks = ticks
+
+    def initialize(self):
+        return True
+
+    def shutdown(self):
+        return None
+
+    def last_error(self):
+        return (0, "ok")
+
+    def symbols_get(self, group="*"):
+        return [types.SimpleNamespace(name=n, visible=True) for n in self.ticks]
+
+    def symbol_info_tick(self, symbol):
+        t = self.ticks.get(symbol)
+        return types.SimpleNamespace(time=t) if t else None
+
+
+_now = int(time.time())
+mt5_provider._mt5 = lambda: FakeCatalog({"EURUSD": _now - 7200, "GBPUSD": _now + 60})
+out_pref = mt5_provider.symbols()
+check("stale preferred skipped, fresh preferred used",
+      out_pref.get("server_offset_symbol") == "GBPUSD"
+      and "server_offset_min" in out_pref)
+
+mt5_provider._mt5 = lambda: FakeCatalog({"AAA": _now - 9000, "BBB": _now - 5000})
+out_stale = mt5_provider.symbols()
+check("all stale: most recent reported, no offset claimed",
+      out_stale.get("server_offset_symbol") == "BBB"
+      and "server_offset_min" not in out_stale)
+
+mt5_provider._mt5 = lambda: FakeCatalog({"AAA": None, "BBB": _now + 30})
+out_fallback = mt5_provider.symbols()
+check("no preferred names: catalog fallback finds fresh tick",
+      out_fallback.get("server_offset_symbol") == "BBB"
+      and "server_offset_min" in out_fallback)
+
 print(f"{len(failures)} failure(s)")
 raise SystemExit(1 if failures else 0)
