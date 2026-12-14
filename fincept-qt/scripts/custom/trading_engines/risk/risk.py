@@ -37,8 +37,11 @@ def size_position(equity: float, entry: float, stop: float, limits: RiskLimits,
     """Volume from allowed risk. Returns 0 when the trade breaks a limit.
 
     Raises ValueError (logged) when tick_size/tick_value are missing:
-    there is no silent raw price-distance fallback.
+    there is no silent raw price-distance fallback. Limits are validated
+    here under the validate_limits contract; non-finite intermediate or
+    final results raise instead of returning an infinite volume.
     """
+    validate_limits(limits)
     typed = (equity, entry, stop, tick_size, tick_value)
     if any(isinstance(v, bool) or isinstance(v, str)
            or not isinstance(v, (int, float)) for v in typed):
@@ -70,6 +73,11 @@ def size_position(equity: float, entry: float, stop: float, limits: RiskLimits,
         return {"volume": 0.0, "reason": "invalid risk per unit"}
     risk_budget = equity * limits.max_risk_pct / 100.0
     volume = risk_budget / risk_per_unit
+    if not all(math.isfinite(v) for v in (risk_per_unit, risk_budget, volume)):
+        _log.error("size_position refused: non-finite sizing result "
+                   "(risk_per_unit=%r risk_budget=%r volume=%r)",
+                   risk_per_unit, risk_budget, volume)
+        raise ValueError("non-finite sizing result")
     return {"volume": volume, "risk_budget": risk_budget, "risk_per_unit": risk_per_unit}
 
 
@@ -81,6 +89,9 @@ def check_limits(state: dict, limits: RiskLimits, new_risk: float = 0.0) -> dict
     negative new_risk, or an incoherent account state refuse the trade.
     All fields are type-checked before any comparison.
     """
+    if not isinstance(state, dict):
+        _log.error("check_limits refused: account state is not a dict: %r", state)
+        return {"ok": False, "reason": "invalid account state"}
     raw_equity = state.get("equity", 0.0)
     raw_peak = state.get("peak_equity", raw_equity)
     raw_daily = state.get("daily_pnl", 0.0)
@@ -116,7 +127,7 @@ def check_limits(state: dict, limits: RiskLimits, new_risk: float = 0.0) -> dict
     if new_risk_f < 0:
         _log.error("check_limits refused: negative new_risk=%r", new_risk_f)
         return {"ok": False, "reason": "negative new risk"}
-    if equity < 0 or peak < 0 or peak < equity:
+    if equity <= 0 or peak < 0 or peak < equity:
         _log.error("check_limits refused: incoherent account state "
                    "(equity=%r peak_equity=%r)", equity, peak)
         return {"ok": False, "reason": "incoherent account state"}

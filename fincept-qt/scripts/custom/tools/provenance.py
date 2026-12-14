@@ -8,11 +8,12 @@ unlock token (``protocol=`` / ``commit=`` / ``pin_sha256=`` exact lines);
 the runner verifies them before consuming the token. PRE-FNCPT-001's
 frozen pin is never touched here; this prepares a future protocol only.
 
-CLI (prints the binding lines to paste into the token):
+CLI (prints the binding lines to paste into the token). With no
+--critical/--engine it uses the runner's exact defaults below, so the
+printed lines are the ones the runner recomputes:
 
-    python provenance.py --repo . --protocol PRE-FNCPT-002 \
-        --critical fincept-qt/scripts/custom/tools/run_validation.py \
-        --engine pinned_engine/smc.py
+    python provenance.py --repo . --protocol PRE-FNCPT-002
+
 """
 
 from __future__ import annotations
@@ -30,6 +31,8 @@ DEFAULT_CRITICAL_FILES = [
     "fincept-qt/scripts/custom/tools/run_validation.py",
     "fincept-qt/scripts/custom/tools/path_guard.py",
     "fincept-qt/scripts/custom/tools/provenance.py",
+    "fincept-qt/scripts/custom/tools/research_stats.py",
+    "fincept-qt/scripts/custom/tools/trade_pipeline.py",
 ]
 DEFAULT_ENGINE_FILES = ["pinned_engine/smc.py", "pinned_engine/smc_lifecycle.py"]
 
@@ -47,10 +50,20 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _working_tree_clean(repo: Path) -> bool:
+    try:
+        out = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"],
+                             capture_output=True, text=True, timeout=30)
+        return out.returncode == 0 and not out.stdout.strip()
+    except Exception:
+        return False
+
+
 def compute_provenance(repo_root, critical_files, engine_files) -> dict:
     root = Path(repo_root)
     return {
         "harness_commit": _git_commit(root),
+        "working_tree_clean": _working_tree_clean(root),
         "files_sha256": {f: _sha(root / f) for f in critical_files},
         "engine_sha256": {f: _sha(root / f) for f in engine_files},
     }
@@ -74,6 +87,9 @@ def require_provenance_token(token_path, provenance: dict, protocol: str) -> Non
     if provenance.get("harness_commit") == "unknown":
         raise PermissionError(
             "validation locked: harness commit unknown, provenance cannot bind")
+    if not provenance.get("working_tree_clean", False):
+        raise PermissionError(
+            "validation locked: working tree dirty, provenance cannot bind")
     lines = {ln.strip() for ln in
              Path(token_path).read_text(encoding="utf-8", errors="ignore").splitlines()}
     for line in binding_lines(provenance, protocol):
@@ -148,14 +164,16 @@ def main(argv=None) -> int:
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--repo", default=".")
     parser.add_argument("--protocol", required=False)
-    parser.add_argument("--critical", nargs="+", default=[])
-    parser.add_argument("--engine", nargs="*", default=[])
+    parser.add_argument("--critical", nargs="+", default=None)
+    parser.add_argument("--engine", nargs="*", default=None)
     args = parser.parse_args(argv)
     if args.selftest:
         return _selftest()
     if not args.protocol or not args.critical:
         parser.error("--protocol and --critical are required (or use --selftest)")
-    prov = compute_provenance(args.repo, args.critical, args.engine)
+    prov = compute_provenance(args.repo, args.critical or DEFAULT_CRITICAL_FILES,
+                              DEFAULT_ENGINE_FILES if args.engine is None
+                              else args.engine)
     if prov["harness_commit"] == "unknown":
         print("error: harness commit unknown (not a git tree); refusing to bind",
               file=sys.stderr)

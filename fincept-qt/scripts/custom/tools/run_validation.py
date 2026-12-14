@@ -339,6 +339,9 @@ def main(argv=None) -> int:
         if _prov["harness_commit"] == "unknown":
             raise PermissionError(
                 "validation locked: harness commit unknown, provenance cannot bind")
+        if not _prov.get("working_tree_clean", False):
+            raise PermissionError(
+                "validation locked: working tree dirty, refusing to read")
         if f"commit={_prov['harness_commit']}" not in _lines:
             raise PermissionError(
                 "validation locked: token not bound to the running commit")
