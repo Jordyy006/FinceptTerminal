@@ -25,7 +25,7 @@
 | CI du HEAD | run `48250890841`, dispatché, en cours au moment de l'audit |
 | Dernier run vert connu | `48123109953` sur `e7a5731` (Windows x64) |
 
-Le dépôt local est `C:\Users\Jordy\Documents\Production_Claude\FinceptTerminal`.
+Le dépôt local est `<local checkout>`.
 Toutes les affirmations ci-dessous viennent du code lu dans ce dépôt, pas des
 notes de projet.
 
