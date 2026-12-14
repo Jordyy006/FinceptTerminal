@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import statistics
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,7 +24,9 @@ from path_guard import refuse_frozen
 from smc import Candle, analyze
 from smc_lifecycle import unique_order_blocks, zone_lifecycle
 
-BASE = Path(r"C:\Users\Jordy\Documents\Production_Claude\SMC-LONG-HISTORY")
+BASE = Path(os.environ.get(
+    "FINCEPT_SNAPSHOT_DIR",
+    r"C:\Users\Jordy\Documents\Production_Claude\SMC-LONG-HISTORY"))
 CAL_START = datetime(2025, 12, 12, 14, 30, tzinfo=timezone.utc)
 CAL_END = datetime(2026, 6, 13, 0, 7, 30, tzinfo=timezone.utc)
 HOLD = 20
@@ -128,7 +131,8 @@ def main() -> int:
            "total_entries_calibration": total,
            "expected_entries_validation_same_duration": total,
            "meets_100_trades_per_pooled_test": total >= 100}
-    path = refuse_frozen(r"C:\Users\Jordy\Documents\Production_Claude\FinceptTerminal-harness\calibration_pin_output.json")
+    out_env = os.environ.get("FINCEPT_CALIBRATION_OUT")
+    path = refuse_frozen(out_env or Path(__file__).resolve().parents[4] / "calibration_pin_output.json")
     path.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"total_entries_calibration": total,
                       "instruments": len(results), "errors": len(errors),
