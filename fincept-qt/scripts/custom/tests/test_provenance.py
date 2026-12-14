@@ -41,7 +41,8 @@ for rel in DEFAULT_CRITICAL_FILES + DEFAULT_ENGINE_FILES:
     dest = tmp_root / rel
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(REPO_ROOT / rel, dest)
-(tmp_root / ".gitignore").write_text("VALIDATION_UNLOCKED*\n", encoding="utf-8")
+(tmp_root / ".gitignore").write_text(
+    "VALIDATION_UNLOCKED*\n__pycache__/\n*.pyc\n", encoding="utf-8")
 for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "t@t.t"],
             ["git", "config", "user.name", "t"], ["git", "add", "-A"],
             ["git", "commit", "-qm", "init"]):
