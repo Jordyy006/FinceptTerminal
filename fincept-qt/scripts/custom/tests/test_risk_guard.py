@@ -165,5 +165,24 @@ except ValueError:
 except OverflowError:
     check("huge int limit refused without OverflowError (not OverflowError)", False)
 
+res = check_limits(None, limits)
+check("non-dict state refused", res["ok"] is False and "invalid account state" in res["reason"])
+res = check_limits([1, 2], limits)
+check("list state refused", res["ok"] is False)
+res = check_limits({"equity": 0.0, "peak_equity": 0.0}, limits, new_risk=0.0)
+check("zero equity refused", res["ok"] is False)
+try:
+    size_position(1e308, 1.1000, 1.0950, RiskLimits(max_risk_pct=1e308),
+                  tick_size=0.00001, tick_value=1.0)
+    check("overflow sizing result raises", False)
+except ValueError:
+    check("overflow sizing result raises", True)
+try:
+    size_position(10_000, 1.1000, 1.0950, RiskLimits(max_risk_pct=0.0),
+                  tick_size=0.00001, tick_value=1.0)
+    check("invalid limits refused inside size_position", False)
+except ValueError:
+    check("invalid limits refused inside size_position", True)
+
 print(f"{len(failures)} failure(s)")
 raise SystemExit(1 if failures else 0)
