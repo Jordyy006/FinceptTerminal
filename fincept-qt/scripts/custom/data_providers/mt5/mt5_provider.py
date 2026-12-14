@@ -297,13 +297,17 @@ def _server_offset(mt5) -> dict:
         for s in mt5.symbols_get(group="*") or []:
             if not bool(_sg(s, "visible", False)):
                 continue
-            tick = mt5.symbol_info_tick(_sg(s, "name", ""))
+            symbol_name = _sg(s, "name", "")
+            tick = mt5.symbol_info_tick(symbol_name)
             t = _sg(tick, "time", 0) if tick is not None else 0
             if t:
-                return {"server_offset_min": server_offset_minutes(
-                            t, datetime.now(timezone.utc).timestamp()),
-                        "server_time_utc": _iso(t)}
-            break
+                now_utc = datetime.now(timezone.utc).timestamp()
+                return {"server_offset_min": server_offset_minutes(t, now_utc),
+                        "server_time_utc": _iso(t),
+                        "server_offset_symbol": symbol_name,
+                        "server_offset_tick_epoch": int(t),
+                        "server_offset_measured_utc": _iso(int(now_utc))}
+            continue
     except Exception:
         return {}
     return {}

@@ -58,6 +58,30 @@ try:
     check("symbols() measures offset (~+1 min)",
           "server_offset_min" in out and abs(out["server_offset_min"] - 1.0) < 0.05)
     check("symbols() reports server_time_utc", "server_time_utc" in out)
+    class FakeMt5Two:
+        def initialize(self):
+            return True
+
+        def shutdown(self):
+            return None
+
+        def last_error(self):
+            return (0, "ok")
+
+        def symbols_get(self, group="*"):
+            return [types.SimpleNamespace(name="EURUSD", visible=True),
+                    types.SimpleNamespace(name="GBPUSD", visible=True)]
+
+        def symbol_info_tick(self, symbol):
+            if symbol == "GBPUSD":
+                return types.SimpleNamespace(time=int(time.time()) + 120)
+            return None
+
+    mt5_provider._mt5 = lambda: FakeMt5Two()
+    out3 = mt5_provider.symbols()
+    check("first tickless symbol skipped, second used",
+          out3.get("server_offset_symbol") == "GBPUSD"
+          and abs(out3["server_offset_min"] - 2.0) < 0.05)
     mt5_provider._mt5 = lambda: FakeMt5(None)
     out2 = mt5_provider.symbols()
     check("no tick -> no offset key, no exception", "server_offset_min" not in out2)
