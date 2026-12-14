@@ -66,11 +66,20 @@ def _snapshot_dir() -> Path:
     return Path(env)
 
 
-SNAPSHOT = _snapshot_dir()
-EXPORTS = SNAPSHOT / "candles"
-SPECS = SNAPSHOT / "account_and_instrument_specs.json"
-MEDIANS = SNAPSHOT / "median_spreads.json"
-FAMILIES = SNAPSHOT / "instrument_families.json"
+def _exports() -> Path:
+    return _snapshot_dir() / "candles"
+
+
+def _specs_path() -> Path:
+    return _snapshot_dir() / "account_and_instrument_specs.json"
+
+
+def _medians_path() -> Path:
+    return _snapshot_dir() / "median_spreads.json"
+
+
+def _families_path() -> Path:
+    return _snapshot_dir() / "instrument_families.json"
 VALIDATION_START = datetime(2026, 6, 13, 10, 7, 30, tzinfo=timezone.utc)
 VALIDATION_END = datetime(2026, 12, 12, 9, 45, tzinfo=timezone.utc)
 HOLD = CONVENTION["hold"]
@@ -86,7 +95,7 @@ def utc(text: str) -> datetime:
 
 
 def load_rows(symbol: str) -> list[dict]:
-    path = EXPORTS / f"{symbol.replace(' ', '_').replace('/', '_')}_M15.csv"
+    path = _exports() / f"{symbol.replace(' ', '_').replace('/', '_')}_M15.csv"
     rows = []
     for line in path.read_text(encoding="utf-8").splitlines()[1:]:
         s, tf, ts, o, h, l, c, _vol, spread, _rv = line.split(",")
@@ -124,14 +133,14 @@ def _spread_price(medians: dict, symbol: str, costs: dict) -> float:
 def collect(family: str, symbols: list[str]) -> tuple[list[dict], dict]:
     from smc import Candle
     trades, series = [], {}
-    medians = json.loads(MEDIANS.read_text(encoding="utf-8"))
+    medians = json.loads(_medians_path().read_text(encoding="utf-8"))
     for symbol in symbols:
         rows = load_rows(symbol)  # full series: golden-identical detection context
         if len(rows) < MIN_INDEX + HOLD + 2:
             continue
         candles = [Candle(symbol, "M15", r["timestamp"], r["open"], r["high"],
                           r["low"], r["close"]) for r in rows]
-        costs = load_costs(SPECS, symbol, None)
+        costs = load_costs(_specs_path(), symbol, None)
         spread = _spread_price(medians, symbol, costs)  # price units
         found = rule_trades(candles,
                             costs={"spread": spread, "slippage_side": spread})
@@ -323,13 +332,16 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--unlock", default="VALIDATION_UNLOCKED")
-    parser.add_argument("--protocol", default="PRE-FNCPT-001")
+    parser.add_argument("--protocol", default=None)
     parser.add_argument("--bind-commit", default=None)
     parser.add_argument("--pin-sha256", default=None)
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
     if args.selftest:
         return _selftest()
+    if not args.protocol:
+        parser.error("--protocol is required: silently defaulting to the "
+                     "historical PRE-FNCPT-001 is refused")
     if not args.bind_commit:
         parser.error("--bind-commit is required: the unlock token must be "
                      "bound to a commit (exact line match)")
@@ -363,7 +375,7 @@ def main(argv=None) -> int:
         print(json.dumps({"status": "LOCKED", "reason": str(exc)}))
         return 2
     try:
-        families = json.loads(FAMILIES.read_text(encoding="utf-8"))["families"]
+        families = json.loads(_families_path().read_text(encoding="utf-8"))["families"]
         report = {"read_utc": datetime.now(timezone.utc).isoformat(),
                   "validation_start_utc": VALIDATION_START.isoformat(),
                   "validation_end_utc": VALIDATION_END.isoformat(),
