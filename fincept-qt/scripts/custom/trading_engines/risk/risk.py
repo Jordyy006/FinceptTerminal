@@ -89,6 +89,11 @@ def check_limits(state: dict, limits: RiskLimits, new_risk: float = 0.0) -> dict
     negative new_risk, or an incoherent account state refuse the trade.
     All fields are type-checked before any comparison.
     """
+    try:
+        validate_limits(limits)
+    except (ValueError, TypeError, AttributeError) as exc:
+        _log.error("check_limits refused: %s", exc)
+        return {"ok": False, "reason": "invalid risk limits"}
     if not isinstance(state, dict):
         _log.error("check_limits refused: account state is not a dict: %r", state)
         return {"ok": False, "reason": "invalid account state"}
@@ -142,7 +147,11 @@ def check_limits(state: dict, limits: RiskLimits, new_risk: float = 0.0) -> dict
         return {"ok": False, "reason": "consecutive loss limit"}
     if open_pos >= limits.max_open_positions:
         return {"ok": False, "reason": "max open positions"}
-    if new_risk_f > equity * limits.max_risk_pct / 100.0:
+    risk_budget = equity * limits.max_risk_pct / 100.0
+    if not math.isfinite(risk_budget):
+        _log.error("check_limits refused: non-finite risk budget")
+        return {"ok": False, "reason": "non-finite risk budget"}
+    if new_risk_f > risk_budget:
         return {"ok": False, "reason": "new risk exceeds per-trade budget"}
     return {"ok": True, "drawdown_pct": dd, "daily_loss_pct": daily_loss_pct}
 
@@ -153,6 +162,9 @@ def validate_limits(limits: RiskLimits) -> None:
     Typed first: bool/str/non-numeric and non-integer counters are refused
     before any comparison runs.
     """
+    if not isinstance(limits, RiskLimits):
+        _log.error("invalid risk limits: not a RiskLimits instance: %r", limits)
+        raise ValueError("limits must be a RiskLimits instance")
     problems = []
 
     def _is_number(value):
