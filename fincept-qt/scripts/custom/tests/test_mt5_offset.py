@@ -58,6 +58,7 @@ try:
     check("symbols() measures offset (~+1 min)",
           "server_offset_min" in out and abs(out["server_offset_min"] - 1.0) < 0.05)
     check("symbols() reports server_time_utc", "server_time_utc" in out)
+    check("fresh tick reports age near 0", abs(out.get("server_offset_tick_age_s", 9999)) <= 300)
     class FakeMt5Two:
         def initialize(self):
             return True
@@ -82,6 +83,28 @@ try:
     check("first tickless symbol skipped, second used",
           out3.get("server_offset_symbol") == "GBPUSD"
           and abs(out3["server_offset_min"] - 2.0) < 0.05)
+    class FakeMt5Stale:
+        def initialize(self):
+            return True
+
+        def shutdown(self):
+            return None
+
+        def last_error(self):
+            return (0, "ok")
+
+        def symbols_get(self, group="*"):
+            return [types.SimpleNamespace(name="EURUSD", visible=True)]
+
+        def symbol_info_tick(self, symbol):
+            return types.SimpleNamespace(time=int(time.time()) - 3600)
+
+    mt5_provider._mt5 = lambda: FakeMt5Stale()
+    out_stale = mt5_provider.symbols()
+    check("stale tick: no offset claimed, age reported",
+          "server_offset_min" not in out_stale
+          and out_stale.get("server_offset_tick_age_s", 0) > 3000)
+
     mt5_provider._mt5 = lambda: FakeMt5(None)
     out2 = mt5_provider.symbols()
     check("no tick -> no offset key, no exception", "server_offset_min" not in out2)

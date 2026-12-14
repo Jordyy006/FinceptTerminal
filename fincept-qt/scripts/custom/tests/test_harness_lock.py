@@ -68,7 +68,8 @@ except PermissionError:
     check("consumed token refused on reuse", True)
 
 runner = CUSTOM / "tools" / "run_validation.py"
-clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+clean_env = {k: v for k, v in os.environ.items()
+             if k not in ("PYTHONPATH", "FINCEPT_SNAPSHOT_DIR")}
 missing = subprocess.run(
     [sys.executable, str(runner), "--unlock", str(tmp / "no_such_token"),
      "--protocol", "PRE-FNCPT-001", "--bind-commit", "abc123"],
