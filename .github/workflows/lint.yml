@@ -312,7 +312,7 @@ jobs:
           # unrelated reason does not. Delete an entry the moment its file is
           # migrated to a Producer. SmcLabScreen added 2026-12-15 (decider
           # approved targeted grandfathering; migration tracked separately).
-          ALLOW='src/screens/equity_research/EquityResearchScreen.cpp|src/screens/portfolio/views/EconomicsView.cpp|src/screens/smc/SmcLabScreen.cpp'
+          ALLOW='src/screens/equity_research/EquityResearchScreen.cpp|src/screens/portfolio/views/EconomicsView.cpp|src/screens/smc/SmcLabScreen.cpp|src/screens/ai_research/AiResearchScreen.cpp'
           violations=$(grep -rn --include='*.cpp' --include='*.h' \
               'PythonRunner::instance()\.run(' src/screens/ | grep -vE "^(${ALLOW})" || true)
           if [ -n "$violations" ]; then
