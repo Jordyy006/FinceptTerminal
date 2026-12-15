@@ -1,0 +1,33 @@
+{
+  "artifacts_sha256": {
+    "EURUSD_M15.csv": "244bd58eede2a9df1aa92081f1874ac04db2a60def21ebff6c9e92daaf7e2ee7",
+    "catalog.json": "18dd67a16ee3ad8e5596341385d0335ae41fa3e2fbf6cd1a8dceeac5f0a23cce",
+    "quality.json": "931930558e0a73f48fdcc645dbb9155dec94ec74d4afa0e29295425466b5172b"
+  },
+  "catalog_sha256": "9920bcf50c42ee96e330142cf120f543bad158ffb3d4378f55e47c97bf45b311",
+  "collection_id": "fixture-example-001",
+  "end_utc": "2026-01-05T02:00:00Z",
+  "per_symbol": {
+    "EURUSD": {
+      "M15": {
+        "first_utc": "2026-01-05T00:00:00Z",
+        "last_utc": "2026-01-05T01:45:00Z",
+        "rows": 8,
+        "signal_eligible": 8
+      }
+    }
+  },
+  "quality": {
+    "duplicates": [],
+    "errors": [],
+    "excluded_uncatalogued": [],
+    "gaps": [],
+    "invalid_rows": 0,
+    "outside_range": 0,
+    "partial_or_open": 0
+  },
+  "start_utc": "2026-01-05T00:00:00Z",
+  "symbols": [
+    "EURUSD"
+  ]
+}
