@@ -508,9 +508,8 @@ void SmcLabScreen::refresh() {
             const QString bias = role.value("bias").toString();
             if (status.isEmpty() && bias.isEmpty())
                 return QStringLiteral("-");
-            return QStringLiteral("%1 (%2)")
-                .arg(status.isEmpty() ? QStringLiteral("-") : status,
-                     bias.isEmpty() ? QStringLiteral("-") : bias);
+            return QStringLiteral("%1 (%2)").arg(status.isEmpty() ? QStringLiteral("-") : status,
+                                                 bias.isEmpty() ? QStringLiteral("-") : bias);
         };
         context_label_->setText(tr("Context: %1").arg(role_text(context)));
         const QVariantMap intermediate = mtf.value("intermediate").toMap();
