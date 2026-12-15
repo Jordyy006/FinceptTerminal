@@ -306,11 +306,13 @@ jobs:
       - name: Check screens/ does not call PythonRunner directly
         working-directory: fincept-qt
         run: |
-          # GRANDFATHER LIST — two pre-existing D1 violations, present when this
-          # check first became a PR gate. New violations anywhere else fail the
-          # build; editing one of these files for an unrelated reason does not.
-          # Delete an entry here the moment its file is migrated to a Producer.
-          ALLOW='src/screens/equity_research/EquityResearchScreen.cpp|src/screens/portfolio/views/EconomicsView.cpp'
+          # GRANDFATHER LIST — pre-existing D1 violations, present on main
+          # before this PR (the check sweeps the whole tree). New violations
+          # anywhere else fail the build; editing one of these files for an
+          # unrelated reason does not. Delete an entry the moment its file is
+          # migrated to a Producer. SmcLabScreen added 2026-12-15 (decider
+          # approved targeted grandfathering; migration tracked separately).
+          ALLOW='src/screens/equity_research/EquityResearchScreen.cpp|src/screens/portfolio/views/EconomicsView.cpp|src/screens/smc/SmcLabScreen.cpp'
           violations=$(grep -rn --include='*.cpp' --include='*.h' \
               'PythonRunner::instance()\.run(' src/screens/ | grep -vE "^(${ALLOW})" || true)
           if [ -n "$violations" ]; then
@@ -331,9 +333,14 @@ jobs:
           #   DBnomicsService::fetch_providers / fetch_datasets / fetch_series /
           #   fetch_observations. See fincept-qt/CLAUDE.md §D4 for the rule.
           # Match any streaming fetch_* call, then grep -v the allowed ones.
+          # GRANDFATHER LIST (D4) — pre-existing streaming fetch_quotes calls
+          # on main, added 2026-12-15 with decider approval. Delete an entry
+          # the moment its file subscribes via DataHub instead.
+          ALLOW_D4='src/screens/derivatives/DerivBookPage.cpp|src/screens/derivatives/DerivPricerPage.cpp'
           violations=$(grep -rnE --include='*.cpp' --include='*.h' \
               '(MarketDataService|NewsService|EconomicsService|DBnomicsService|GovDataService)::instance\(\)\.fetch_' \
               src/screens/ \
+            | grep -vE "^(${ALLOW_D4})" \
             | grep -vE 'MarketDataService::instance\(\)\.fetch_info\b' \
             | grep -vE 'DBnomicsService::instance\(\)\.fetch_(providers|datasets|series|observations)\b' \
             || true)
