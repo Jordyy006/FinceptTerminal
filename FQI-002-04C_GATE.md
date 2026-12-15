@@ -10,29 +10,34 @@ approuvées par le décideur.
 - [x] Arbre de `main` propre après archivage des restes (manifeste SHA-256).
 - [x] Collecteur prouvé sur fixtures (04A, 18/18) et bootstrap synchronisé
   prouvé sur portefeuilles synthétiques (04B, 16/16).
-- [ ] Run CI `build-cpp.yml` rattaché par SHA au HEAD gelé (à confirmer).
-- [ ] Jeton MCP exposé régénéré dans l’app (action décideur).
-- [ ] Protection de branche `main` (décision séparée).
+- [x] Run CI `build-cpp.yml` rattaché par SHA : 49486223441 vert sur `f99aa8e`.
+- [ ] Jeton MCP exposé régénéré dans l'app (action décideur, en attente).
+- [x] Protection de branche `main` active et vérifiée (Windows x64 requis, strict, admins contraints).
 
 ## G1 — Recherche (gel de PRE-FNCPT-002)
 
-- [ ] Dates UTC calibration/embargo 24 h/validation inscrites (après
-  preuves collecteur, avant première collecte).
-- [ ] Univers figé : catalogue hashé, éligibilité et exclusions écrites.
-- [ ] Nombres gelés : alpha/test 0,01 (N=5), trades min effectif
-  (max(200, puissance 80 % pour +0,10 R)), percentile 99, blocs 7 jours,
-  graine 20261215, géométrie commune (§4 de la spécification).
-- [ ] Candidat confirmatoire : règle de sélection calibration écrite,
+- [x] Dates UTC calibration/embargo 24 h/validation inscrites dans
+  `PRE-FNCPT-002_FROZEN.md` (calibration 2025-06-12 → 2025-12-12).
+- [x] Univers figé : catalogue hashé, éligibilité et exclusions écrites.
+- [x] Nombres gelés : alpha/test 0,008333 (N=6 définitif), trades min
+  effectif (formule gelée, calcul en fin de calibration), percentile 99,
+  blocs 7 jours, graine 20261215, géométrie commune.
+- [x] Candidat confirmatoire : règle de sélection calibration écrite,
   verrouillage par hash avant validation.
-- [ ] Approbation écrite datée du décideur + commit de gel daté.
+- [x] Approbation écrite datée du décideur + gel daté le 2026-12-15
+  (« Termine G1 et G2 »), document dans le worktree de mission.
 
 ## G2 — Collecte (après gel uniquement)
 
-1. Adaptateur MT5 read-only à plage fixe (aucun `order_*`), audité.
-2. Collecte forward uniquement (aucune tranche déjà lue), manifeste
-   SHA-256, specs rédigées sans identifiants de compte.
-3. Calibration seule pour comparer H1/H2/H3 ; validation scellée
-   (jeton lié à usage unique) jusqu’à la lecture autorisée.
+1. [x] Adaptateur MT5 read-only à plage fixe écrit et testé sur fixtures
+   (`mt5_collector_adapter.py`, 8/8 ; aucun `order_*` appelé).
+   Preuve de conformité réelle (terminal ouvert) : **en attente** —
+   un test fixture ne vaut pas preuve MT5 réel.
+2. [ ] Collecte forward uniquement (aucune tranche déjà lue), manifeste
+   SHA-256, specs rédigées sans identifiants de compte — **non démarrée,
+   autorisation distincte requise**.
+3. [ ] Calibration seule pour comparer H1/H2/H3 ; validation scellée
+   (jeton lié à usage unique) jusqu'à la lecture autorisée.
 
 ## Bloqueurs résiduels avant G1
 
