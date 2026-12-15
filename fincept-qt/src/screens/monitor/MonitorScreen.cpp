@@ -419,6 +419,22 @@ void MonitorScreen::build_ui() {
 
 void MonitorScreen::connect_services() {
     auto& coordinator = monitor::MonitorCoordinator::instance();
+    // Command bar actions were declared in build_ui() but never connected:
+    // START/PAUSE/RESUME/STOP/POLICY were decorative (service stayed PAUSED).
+    connect(command_bar_, &ui::ScreenCommandBar::action_triggered, this,
+            [this](const QString& id) {
+                auto& coord = monitor::MonitorCoordinator::instance();
+                if (id == QStringLiteral("start"))
+                    coord.start();
+                else if (id == QStringLiteral("pause"))
+                    coord.pause();
+                else if (id == QStringLiteral("resume"))
+                    coord.resume();
+                else if (id == QStringLiteral("stop"))
+                    coord.stop();
+                else if (id == QStringLiteral("policy"))
+                    tabs_->setCurrentWidget(tabs_->widget(6));
+            });
     connect(&coordinator, &monitor::MonitorCoordinator::state_changed, this,
             [this](monitor::ServiceState) {
                 apply_service_state();
