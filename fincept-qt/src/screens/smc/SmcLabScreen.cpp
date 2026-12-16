@@ -502,15 +502,20 @@ void SmcLabScreen::refresh() {
         const QVariantMap context = mtf.value("context").toMap();
         const QVariantMap setup = mtf.value("setup").toMap();
         const QVariantMap execution = mtf.value("execution").toMap();
-        context_label_->setText(tr("Context: %1 (%2)")
-                                    .arg(context.value("status").toString(), context.value("bias").toString()));
+        // Empty MTF fields render as an honest dash, never "()".
+        auto role_text = [](const QVariantMap& role) {
+            const QString status = role.value("status").toString();
+            const QString bias = role.value("bias").toString();
+            if (status.isEmpty() && bias.isEmpty())
+                return QStringLiteral("-");
+            return QStringLiteral("%1 (%2)").arg(status.isEmpty() ? QStringLiteral("-") : status,
+                                                 bias.isEmpty() ? QStringLiteral("-") : bias);
+        };
+        context_label_->setText(tr("Context: %1").arg(role_text(context)));
         const QVariantMap intermediate = mtf.value("intermediate").toMap();
-        intermediate_label_->setText(tr("H1: %1 (%2)")
-                                       .arg(intermediate.value("status").toString(), intermediate.value("bias").toString()));
-        setup_label_->setText(tr("Setup: %1 (%2)")
-                                  .arg(setup.value("status").toString(), setup.value("bias").toString()));
-        execution_label_->setText(tr("Execution: %1 (%2)")
-                                      .arg(execution.value("status").toString(), execution.value("bias").toString()));
+        intermediate_label_->setText(tr("H1: %1").arg(role_text(intermediate)));
+        setup_label_->setText(tr("Setup: %1").arg(role_text(setup)));
+        execution_label_->setText(tr("Execution: %1").arg(role_text(execution)));
 
         const QStringList order{"H4", "H1", "M15", "M5", "M1"};
         const QVariantMap per_tf = mtf.value("timeframes").toMap();

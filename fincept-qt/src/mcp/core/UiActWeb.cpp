@@ -172,8 +172,6 @@ std::optional<Prepared> prepare_web(const Step& s, const Target& t, QString* err
                 return;
             if (click_first)
                 web_mouse(vg, pos, Qt::LeftButton, false);
-            if (!vg)
-                return;
             QWidget* w = web_input_widget(vg);
             w->setFocus(Qt::OtherFocusReason);
             if (!append) {

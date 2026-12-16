@@ -5,3 +5,14 @@ unknownMacro
 missingIncludeSystem
 # unusedFunction is noisy in a large Qt project (slots are "unused" from cppcheck's view)
 unusedFunction
+# Targeted suppressions for pre-existing diagnostics surfaced by PR #1's Lint
+# gate (2026-12-15, decider approved). Each entry names file+check; delete the
+# line when the underlying code is fixed. None of these files were touched
+# by that PR.
+arrayIndexThenCheck:src/core/command/CommandRank.cpp:265
+duplicateAssignExpression:src/mcp/core/UiObserve.cpp:289
+useInitializationList:src/python/PythonEnvRelocation.cpp:111
+useInitializationList:src/screens/notes/NotesBoardModel.cpp:325
+duplicateAssignExpression:src/screens/relationship_map/RelationshipGraphLayout.cpp:794
+duplicateAssignExpression:src/screens/relationship_map/RelationshipGraphLayout.cpp:795
+useInitializationList:src/ui/formatting/CurrencyOverrideModel.cpp:18
