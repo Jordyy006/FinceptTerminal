@@ -1,8 +1,20 @@
 name: Build Qt Terminal - All Platforms
 
 on:
-  # Manual-only — release.yml handles tag builds / installer generation.
+  # `main` requires the `Windows x64` check on the PR head. A workflow_dispatch
+  # run reports its check on the commit but outside the pull request, so that
+  # required check can never be satisfied (PR stays BLOCKED). Running the same
+  # real build on pull_request makes it appear in PR context — the gate keeps
+  # its strength instead of being dropped from branch protection.
+  pull_request:
+  # Manual/release smoke build — release.yml handles tag builds and installers.
   workflow_dispatch:
+
+concurrency:
+  # A superseded PR push cancels its stale build; manual and release runs are
+  # never cancelled.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   BUILD_TYPE: Release
