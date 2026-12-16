@@ -172,7 +172,7 @@ void Mt5Producer::refresh_watchlist(const QStringList& symbols, std::function<vo
     request.insert(QStringLiteral("timeframes"), QString::fromLatin1(kMtfTimeframes));
     request.insert(QStringLiteral("count"), 300);
     python::PythonRunner::instance().run(
-        kMt5Script, {"--mtf-batch", "-"},
+        kMt5Script, {"--mtf-batch"},
         [this, done = std::move(done)](python::PythonResult r) {
             batch_in_flight_ = false;
             QString error;
