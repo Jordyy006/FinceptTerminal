@@ -1,0 +1,12 @@
+{
+  "catalog": {
+    "EURUSD": {
+      "category": "fx_major",
+      "point": 1e-05,
+      "timeframes": [
+        "M15"
+      ]
+    }
+  },
+  "catalog_sha256": "9920bcf50c42ee96e330142cf120f543bad158ffb3d4378f55e47c97bf45b311"
+}
