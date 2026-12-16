@@ -55,6 +55,7 @@ class SmcLabScreen : public QWidget {
     QWidget* build_performance_tab();
     QWidget* build_scanner_tab();
     void subscribe_topics();
+    void refresh_symbol_catalog();
 
     // ---- chart ----
     void fill_structure(const QVariantMap& analysis);
@@ -140,6 +141,7 @@ class SmcLabScreen : public QWidget {
 
     // ---- scanner tab ----
     QLineEdit* scan_symbols_ = nullptr;
+    QString scan_auto_symbols_; // last auto-filled scan text; user edits win
     QComboBox* scan_timeframes_ = nullptr;
     QCheckBox* scan_sweep_ = nullptr;
     QCheckBox* scan_fvg_ = nullptr;
