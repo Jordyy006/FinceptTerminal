@@ -485,6 +485,7 @@ void MonitorCoordinator::evaluate_health() {
     for (auto it = watches_.begin(); it != watches_.end(); ++it) {
         const MonitorInstrument& instrument = it.value();
         InstrumentHealth& health = health_[instrument.symbol];
+        health.symbol = instrument.symbol;
         const InstrumentHealth next = evaluate_instrument_health(
             instrument, !catalog_.empty(), catalog_.contains(instrument.symbol),
             health.lastDataMs, now, stale_after_for(instrument),
