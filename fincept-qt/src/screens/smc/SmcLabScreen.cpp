@@ -16,6 +16,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPair>
 #include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -27,8 +28,6 @@
 #include <QVBoxLayout>
 #include <QVariantList>
 #include <QVariantMap>
-
-#include <QPair>
 
 #include <algorithm>
 
@@ -107,11 +106,10 @@ SmcLabScreen::SmcLabScreen(QWidget* parent) : QWidget(parent) {
             [this, reset_replay](const QString&) { reset_replay(); request_data(); });
 
     auto& coordinator = monitor::MonitorCoordinator::instance();
-    connect(&coordinator, &monitor::MonitorCoordinator::catalog_changed, this,
-            [this](int) {
-                refresh_symbol_catalog();
-                request_data();
-            });
+    connect(&coordinator, &monitor::MonitorCoordinator::catalog_changed, this, [this](int) {
+        refresh_symbol_catalog();
+        request_data();
+    });
     refresh_symbol_catalog();
 
     timer_ = new QTimer(this);
