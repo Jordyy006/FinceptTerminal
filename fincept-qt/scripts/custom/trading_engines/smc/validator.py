@@ -77,6 +77,8 @@ def _check(candles, snap: dict, spec: dict, timeframe: str,
 
     zone_kind = req.get("zone")
     if zone_kind:
+        # Order blocks follow the shared 02B-1b selection (all zones, no
+        # recency); FVG zones are unchanged in 02B-1b.
         if zone_kind == "order_block":
             present = bool(select_obs(snap, len(candles) - 1, zone_mode))
         else:
@@ -157,6 +159,7 @@ def validate_roles(candles_by_tf: dict[str, Sequence], snap_by_tf: dict[str, dic
     """
     validate_mode(zone_mode)
     roles = roles or ROLE_TIMEFRAMES
+    validate_mode(zone_mode)
     per_role: dict[str, dict] = {}
     missing: list[str] = []
     for role, tf in roles.items():
