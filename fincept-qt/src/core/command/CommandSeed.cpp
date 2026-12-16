@@ -44,6 +44,8 @@ const ScreenRow kScreens[] = {
      QT_TRANSLATE_NOOP("CommandSeed", "Strategy backtesting")},
     {"smc_lab", QT_TRANSLATE_NOOP("CommandSeed", "SMC Lab"), "smc, ict, smartmoney, liquidity", "smc, ict, smart money, order block, fvg, liquidity, market structure",
      QT_TRANSLATE_NOOP("CommandSeed", "Smart Money Concepts intelligence lab")},
+    {"monitor", QT_TRANSLATE_NOOP("CommandSeed", "Monitor"), "smc monitor, qualification, watchlist", "monitor, smc, qualification, watchlist, instruments, mt5",
+     QT_TRANSLATE_NOOP("CommandSeed", "SMC qualification monitor: watchlist health and verdicts")},
     {"ai_research", QT_TRANSLATE_NOOP("CommandSeed", "AI Research"), "research, agents, bull, bear, redteam", "multi-agent research, bull bear case, red team, confluence, sources",
      QT_TRANSLATE_NOOP("CommandSeed", "Multi-agent market research center")},
     {"watchlist", QT_TRANSLATE_NOOP("CommandSeed", "Watchlist"), "watch, watchlist, wl", "watchlist, favorites, track",

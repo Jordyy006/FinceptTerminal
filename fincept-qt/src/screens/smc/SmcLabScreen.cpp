@@ -2,6 +2,7 @@
 
 #include "core/config/AppPaths.h"
 #include "datahub/DataHub.h"
+#include "monitor/MonitorCoordinator.h"
 #include "python/PythonRunner.h"
 
 #include <QAbstractItemView>
@@ -105,6 +106,14 @@ SmcLabScreen::SmcLabScreen(QWidget* parent) : QWidget(parent) {
     connect(timeframe_box_, &QComboBox::currentTextChanged, this,
             [this, reset_replay](const QString&) { reset_replay(); request_data(); });
 
+    auto& coordinator = monitor::MonitorCoordinator::instance();
+    connect(&coordinator, &monitor::MonitorCoordinator::catalog_changed, this,
+            [this](int) {
+                refresh_symbol_catalog();
+                request_data();
+            });
+    refresh_symbol_catalog();
+
     timer_ = new QTimer(this);
     timer_->setInterval(2000);
     connect(timer_, &QTimer::timeout, this, &SmcLabScreen::refresh);
@@ -117,6 +126,24 @@ SmcLabScreen::SmcLabScreen(QWidget* parent) : QWidget(parent) {
 // Construction
 // ---------------------------------------------------------------------------
 
+void SmcLabScreen::refresh_symbol_catalog() {
+    const QStringList symbols = monitor::MonitorCoordinator::instance().catalogSymbols();
+    if (symbols.isEmpty() || !symbol_box_)
+        return;
+    const QString current = symbol_box_->currentText();
+    const QSignalBlocker blocker(symbol_box_);
+    symbol_box_->clear();
+    symbol_box_->addItems(symbols);
+    const int index = symbols.indexOf(current);
+    symbol_box_->setCurrentIndex(index >= 0 ? index : 0);
+    if (index < 0 && !current.isEmpty())
+        symbol_box_->setCurrentText(current);
+    if (scan_symbols_ && (scan_auto_symbols_.isEmpty() || scan_symbols_->text() == scan_auto_symbols_)) {
+        scan_auto_symbols_ = symbols.mid(0, 3).join(QStringLiteral(","));
+        scan_symbols_->setText(scan_auto_symbols_);
+    }
+}
+
 void SmcLabScreen::build_ui() {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(8, 8, 8, 8);
@@ -125,7 +152,8 @@ void SmcLabScreen::build_ui() {
     auto* bar = new QHBoxLayout;
     bar->addWidget(new QLabel(tr("Symbol"), this));
     symbol_box_ = new QComboBox(this);
-    symbol_box_->addItems({"EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "NAS100", "US30"});
+    symbol_box_->setEditable(true);
+    refresh_symbol_catalog();
     bar->addWidget(symbol_box_);
 
     bar->addWidget(new QLabel(tr("Timeframe"), this));
@@ -350,7 +378,7 @@ QWidget* SmcLabScreen::build_scanner_tab() {
 
     auto* row = new QHBoxLayout;
     row->addWidget(new QLabel(tr("Symbols"), page));
-    scan_symbols_ = new QLineEdit(QStringLiteral("EURUSD,GBPUSD,USDJPY"), page);
+    scan_symbols_ = new QLineEdit(page);
     row->addWidget(scan_symbols_, 1);
     row->addWidget(new QLabel(tr("Timeframes"), page));
     scan_timeframes_ = new QComboBox(page);
