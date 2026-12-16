@@ -409,6 +409,17 @@ def history(days: int = 30, symbol: str | None = None) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _args = list(sys.argv[1:]) if argv is None else list(argv)
+    if "--calibration-collect" in _args:
+        # PRE-FNCPT-002 G2 live collection, delegated to the audited
+        # driver in tools/ (read-only copy_rates_range via the adapter;
+        # fail-closed when MT5 is not connected). See
+        # tools/run_calibration_collect.py and PRE-FNCPT-002_FROZEN.md.
+        _tools = str(Path(__file__).resolve().parents[2] / "tools")
+        if _tools not in sys.path:
+            sys.path.insert(0, _tools)
+        import run_calibration_collect
+        return run_calibration_collect.main()
     p = argparse.ArgumentParser()
     p.add_argument("--symbol", default="EURUSD")
     p.add_argument("--timeframe", default="M1", choices=list(TIMEFRAMES))
