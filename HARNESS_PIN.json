@@ -1,0 +1,78 @@
+{
+  "harness_commit": "59033dc5cdf390ed080a403821b311f2b016aa16",
+  "harness_files_sha256": {
+    "fincept-qt/scripts/custom/tools/research_stats.py": "8f406f49de044b53d9944841314b7994f2a1fa799b8ec8b67c796ef0baddbeed",
+    "fincept-qt/scripts/custom/tools/calibration_frequency.py": "786b7ae2b6f6f6709625c3ca75af76a96438e85fc88ed4e936f5f2f9046d3288",
+    "fincept-qt/scripts/custom/tools/freeze_protocol.py": "869128b435c1ba28695ccf0a216f958fa203279792e662719b73271a6c8224ed",
+    "fincept-qt/scripts/custom/tools/path_guard.py": "fabd09773f1bdde17a94394133fa59faaa1222d9618c571e3ee8c5ce7694ee08",
+    "fincept-qt/scripts/custom/tools/trade_pipeline.py": "382f6e75f2fc59973559bc6be1194c59e60ddf42921bb4622a05168a4b5faf7b",
+    "fincept-qt/scripts/custom/tools/validation_reader.py": "45f18870479ab02181462d22916e36373f277a83ad106f075baf93f08ab348d5",
+    "fincept-qt/scripts/custom/tools/write_journal.py": "752f15dd4a20e9139e4567986c2a7c59b25d4922d4e75d02f6d337bbb725c731",
+    "fincept-qt/scripts/custom/tools/run_validation.py": "94caef5d7a65194b338aa72cf14b245f52d147bd332ce5b16bdf47ef9f2b4c3c",
+    "pinned_engine/smc.py": "d1f8d0c948e8fb272c6dafb8207182de934e562f2bc537a960e4f379616ef367",
+    "pinned_engine/smc_lifecycle.py": "8bdef496eefc9a808afd4edcea0ca7512d3bd2152460222de4fe603e027502df"
+  },
+  "engine_commit": "66c789ce47a666b393c0088e3313101c52ff112e",
+  "engine_files": {
+    "smc.py": "146274928c5bc7f191dfd44bdf8d58669a942d52",
+    "smc_lifecycle.py": "5df6dccb980e108bbe5997f3ae3a651c14e7e058"
+  },
+  "data_manifest_sha256": "6ce49285972b667275352193c7a361808bb9ea142035be9f686ef7b363c690e0",
+  "freeze_manifest_sha256": "aa21ba5be44db7a3cf3889b388f670e03977ef0ced9ef64ac920f829da5a52f8",
+  "convention": {
+    "family_alpha": 0.05,
+    "declared_tests": 2,
+    "alpha_per_test": 0.025,
+    "test": "one-sided lower bound",
+    "block": 20,
+    "resamples": 10000,
+    "seed": 20261212,
+    "noise_percentile": 0.95,
+    "min_trades": 100
+  },
+  "comparison_rule": "canonical sorted rows (symbol, entries_calibration, bars); sha256 of the sorted rows; 0 differences",
+  "golden": {
+    "total_entries": 6698,
+    "canonical_sha256": "30f1f9bb68839368e503df57d61e44a4f2b07e450dab5a17de9bbbdc5e66081a"
+  },
+  "date_utc": "2026-12-13",
+  "reviewed_by": "independent subagent, session ses_d9026c70cffe3GilaEQur9nfyY, 2026-12-13, units-fix re-review U1-U6 PASS, verdict PASSED conditional on pin/journal update",
+  "order_block_selection": "legacy order_blocks for the golden reproduction; strict lifecycle is opt-in",
+  "review_history": [
+    {
+      "reviewer": "independent subagent",
+      "session": "ses_d91342e57ffexngenPW4tiduzC",
+      "date_utc": "2026-12-13",
+      "verdict": "4 PASS, 5 PARTIAL, 3 FAIL - not passed"
+    },
+    {
+      "reviewer": "independent subagent",
+      "session": "ses_d90ef2c7cffeaiPf6zpQA4b0S0",
+      "date_utc": "2026-12-13",
+      "verdict": "12 PASS, 0 PARTIAL, 0 FAIL - PASSED"
+    },
+    {
+      "reviewer": "independent subagent",
+      "session": "ses_d904940adffeW4pd5JVtZduKQJ",
+      "date_utc": "2026-12-13",
+      "verdict": "runner R1-R10 PASS - PASSED conditional on pin/journal update; pin updated in this commit"
+    },
+    {
+      "reviewer": "independent subagent",
+      "session": "ses_d9026c70cffe3GilaEQur9nfyY",
+      "date_utc": "2026-12-13",
+      "verdict": "units fix U1-U6 PASS - PASSED conditional on pin/journal update; pin updated in this commit"
+    }
+  ],
+  "runner_conventions": {
+    "noise_simulations": 5000,
+    "noise_seed": 20261212,
+    "noise_rng": "numpy.random.default_rng (PCG64)",
+    "median_spread_lookup": "exact then underscore-normalized name (protocol section 5)",
+    "swap": "signed terminal swap, once per UTC date change spanned by the 20-bar hold",
+    "overall_status": "EDGE only if both primary families EDGE (protocol section 8 is per-test)",
+    "detection": "full series, trades kept inside the validation window with full 20-bar hold (golden method)",
+    "preconditions": "PRE-FNCPT-001_ADDENDUM_20261213.md (voided accidental execution, rerun conditions)",
+    "spread_conversion": "median spread points x instrument point = price (protocol section 5)"
+  }
+}

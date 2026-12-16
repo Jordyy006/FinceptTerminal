@@ -32,7 +32,7 @@ def _snapshot_dir() -> Path:
     return Path(env)
 
 
-BASE = _snapshot_dir()
+BASE = None  # resolved lazily in main() via _snapshot_dir()
 CAL_START = datetime(2025, 12, 12, 14, 30, tzinfo=timezone.utc)
 CAL_END = datetime(2026, 6, 13, 0, 7, 30, tzinfo=timezone.utc)
 HOLD = 20
@@ -103,6 +103,7 @@ def count_entries(candles: list[Candle]) -> dict:
 
 
 def main() -> int:
+    BASE = _snapshot_dir()
     manifest = json.loads((BASE / "manifest.json").read_text(encoding="utf-8"))
     results, errors = {}, {}
     for name in manifest["files"]:
