@@ -1,0 +1,16 @@
+{
+  "account": null,
+  "allow_timestamp_probe": true,
+  "catalog_count": 0,
+  "error": "initialize failed: (-10003, \"IPC initialize failed, Pipe server didn't answer in 60 sec\")",
+  "generated_utc": "2026-12-15T08:09:01Z",
+  "notes": [
+    "No candle/tick prices were read.",
+    "Historical depth requires series reads; see per-symbol availability.",
+    "No account login or credential is emitted."
+  ],
+  "probe_kind": "metadata_only",
+  "server": null,
+  "symbols": [],
+  "terminal": null
+}
