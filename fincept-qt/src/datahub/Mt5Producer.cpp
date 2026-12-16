@@ -136,7 +136,19 @@ void Mt5Producer::publish_mtf_result(const QString& symbol, const QJsonObject& r
             hub.publish(QStringLiteral("smc:candle:%1:%2").arg(symbol, it.key()),
                         entry.value("candles").toArray().toVariantList());
     }
-    hub.publish(QStringLiteral("smc:mtf:%1").arg(symbol), result.toVariantMap());
+    // Consumers (Monitor health/UI, SMC Lab) read the verdict shape at the
+    // top level: bias/alignment/verdict/context/... plus per-timeframe
+    // bias/stale. The provider nests that verdict under "mtf" and puts the
+    // candle-carrying per-TF entries (used above for the side topics) under
+    // "timeframes"; publish the verdict merged over the wrapper so every
+    // consumer sees one contract.
+    QVariantMap payload = result.toVariantMap();
+    const QVariantMap verdict = result.value("mtf").toObject().toVariantMap();
+    for (auto it = verdict.begin(); it != verdict.end(); ++it)
+        payload.insert(it.key(), it.value());
+    if (!payload.contains(QStringLiteral("symbol")))
+        payload.insert(QStringLiteral("symbol"), symbol);
+    hub.publish(QStringLiteral("smc:mtf:%1").arg(symbol), payload);
 }
 
 void Mt5Producer::fetch_mtf(const QString& symbol) {
