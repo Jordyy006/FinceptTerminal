@@ -20,6 +20,19 @@ TIMEFRAME_CONSTANTS = {"M1": "TIMEFRAME_M1", "M5": "TIMEFRAME_M5",
                        "H4": "TIMEFRAME_H4"}
 
 
+def _bar_field(bar, name):
+    """Field by name on dict fakes and numpy structured MT5 rows alike.
+
+    ``"spread" in bar`` is False for numpy void scalars (membership scans
+    values, not field names), which silently dropped tick_volume/spread
+    from every live row; direct access raises for absent fields instead.
+    """
+    try:
+        return bar[name]
+    except Exception:
+        return None
+
+
 class Mt5Source:
     """Injected-source adapter over a MetaTrader5-compatible module."""
 
@@ -35,6 +48,9 @@ class Mt5Source:
         rows = []
         for idx, bar in enumerate(rates):
             ts = bar["time"] if isinstance(bar, dict) else bar["time"]
+            tick = _bar_field(bar, "tick_volume")
+            spread = _bar_field(bar, "spread")
+            real = _bar_field(bar, "real_volume")
             rows.append({
                 "symbol": symbol,
                 "timeframe": timeframe,
@@ -42,10 +58,9 @@ class Mt5Source:
                     int(ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "open": float(bar["open"]), "high": float(bar["high"]),
                 "low": float(bar["low"]), "close": float(bar["close"]),
-                "tick_volume": int(bar["tick_volume"]) if "tick_volume" in bar else None,
-                "spread_points": int(bar["spread"]) if "spread" in bar else None,
-                "real_volume": (int(bar["real_volume"])
-                                if "real_volume" in bar else None),
+                "tick_volume": int(tick) if tick is not None else None,
+                "spread_points": int(spread) if spread is not None else None,
+                "real_volume": int(real) if real is not None else None,
                 # MT5 ranges return closed bars; the forming bar is excluded
                 # by the collector range check (ts + step <= end).
                 "is_closed": True,
