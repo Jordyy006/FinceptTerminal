@@ -1,0 +1,107 @@
+{
+  "calibration_start_utc": "2025-12-12T14:30:00+00:00",
+  "calibration_end_utc": "2026-06-13T00:07:30+00:00",
+  "rule": "CHoCH + most recent known non-invalidated OB, entry on overlap within 20 bars, 20-bar hold, one position at a time",
+  "instruments": {
+    "XAUUSD": {
+      "bars": 23533,
+      "entries_calibration": 216
+    },
+    "AUDUSD": {
+      "bars": 24817,
+      "entries_calibration": 240
+    },
+    "EURUSD": {
+      "bars": 24817,
+      "entries_calibration": 237
+    },
+    "GBPUSD": {
+      "bars": 24751,
+      "entries_calibration": 223
+    },
+    "NZDUSD": {
+      "bars": 24806,
+      "entries_calibration": 222
+    },
+    "USDCAD": {
+      "bars": 24817,
+      "entries_calibration": 254
+    },
+    "USDJPY": {
+      "bars": 24751,
+      "entries_calibration": 232
+    },
+    "USDCNH": {
+      "bars": 24814,
+      "entries_calibration": 229
+    },
+    "USDSEK": {
+      "bars": 24817,
+      "entries_calibration": 235
+    },
+    "Step_Index": {
+      "bars": 35040,
+      "entries_calibration": 332
+    },
+    "Boom_500_Index": {
+      "bars": 35040,
+      "entries_calibration": 291
+    },
+    "Crash_500_Index": {
+      "bars": 35040,
+      "entries_calibration": 318
+    },
+    "Volatility_10_Index": {
+      "bars": 35040,
+      "entries_calibration": 330
+    },
+    "Volatility_25_Index": {
+      "bars": 35040,
+      "entries_calibration": 310
+    },
+    "Volatility_50_Index": {
+      "bars": 35040,
+      "entries_calibration": 352
+    },
+    "Volatility_75_Index": {
+      "bars": 35040,
+      "entries_calibration": 350
+    },
+    "Volatility_100_Index": {
+      "bars": 35040,
+      "entries_calibration": 342
+    },
+    "Volatility_10_(1s)_Index": {
+      "bars": 35040,
+      "entries_calibration": 327
+    },
+    "Volatility_75_(1s)_Index": {
+      "bars": 35040,
+      "entries_calibration": 334
+    },
+    "Jump_10_Index": {
+      "bars": 35040,
+      "entries_calibration": 319
+    },
+    "Jump_25_Index": {
+      "bars": 35040,
+      "entries_calibration": 312
+    },
+    "Jump_50_Index": {
+      "bars": 35040,
+      "entries_calibration": 317
+    },
+    "Jump_75_Index": {
+      "bars": 35040,
+      "entries_calibration": 326
+    },
+    "AAL.OQ": {
+      "bars": 6502,
+      "entries_calibration": 50
+    }
+  },
+  "errors": {},
+  "total_entries_calibration": 6698,
+  "expected_entries_validation_same_duration": 6698,
+  "meets_100_trades_per_pooled_test": true
+}

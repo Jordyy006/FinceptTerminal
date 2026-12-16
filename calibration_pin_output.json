@@ -1,0 +1,133 @@
+{
+  "entries_embargo_excluded": 14,
+  "entries_with_embargo": 6684,
+  "calibration_start_utc": "2025-12-12T14:30:00+00:00",
+  "calibration_end_utc": "2026-06-13T00:07:30+00:00",
+  "rule": "CHoCH + most recent known non-invalidated OB, entry on overlap within 20 bars, 20-bar hold, one position at a time",
+  "instruments": {
+    "XAUUSD": {
+      "bars": 23533,
+      "entries_calibration": 216,
+      "entries_embargo_excluded": 1
+    },
+    "AUDUSD": {
+      "bars": 24817,
+      "entries_calibration": 240,
+      "entries_embargo_excluded": 1
+    },
+    "EURUSD": {
+      "bars": 24817,
+      "entries_calibration": 237,
+      "entries_embargo_excluded": 1
+    },
+    "GBPUSD": {
+      "bars": 24751,
+      "entries_calibration": 223,
+      "entries_embargo_excluded": 0
+    },
+    "NZDUSD": {
+      "bars": 24806,
+      "entries_calibration": 222,
+      "entries_embargo_excluded": 1
+    },
+    "USDCAD": {
+      "bars": 24817,
+      "entries_calibration": 254,
+      "entries_embargo_excluded": 0
+    },
+    "USDJPY": {
+      "bars": 24751,
+      "entries_calibration": 232,
+      "entries_embargo_excluded": 1
+    },
+    "USDCNH": {
+      "bars": 24814,
+      "entries_calibration": 229,
+      "entries_embargo_excluded": 1
+    },
+    "USDSEK": {
+      "bars": 24817,
+      "entries_calibration": 235,
+      "entries_embargo_excluded": 0
+    },
+    "Step_Index": {
+      "bars": 35040,
+      "entries_calibration": 332,
+      "entries_embargo_excluded": 1
+    },
+    "Boom_500_Index": {
+      "bars": 35040,
+      "entries_calibration": 291,
+      "entries_embargo_excluded": 1
+    },
+    "Crash_500_Index": {
+      "bars": 35040,
+      "entries_calibration": 318,
+      "entries_embargo_excluded": 1
+    },
+    "Volatility_10_Index": {
+      "bars": 35040,
+      "entries_calibration": 330,
+      "entries_embargo_excluded": 0
+    },
+    "Volatility_25_Index": {
+      "bars": 35040,
+      "entries_calibration": 310,
+      "entries_embargo_excluded": 0
+    },
+    "Volatility_50_Index": {
+      "bars": 35040,
+      "entries_calibration": 352,
+      "entries_embargo_excluded": 1
+    },
+    "Volatility_75_Index": {
+      "bars": 35040,
+      "entries_calibration": 350,
+      "entries_embargo_excluded": 1
+    },
+    "Volatility_100_Index": {
+      "bars": 35040,
+      "entries_calibration": 342,
+      "entries_embargo_excluded": 1
+    },
+    "Volatility_10_(1s)_Index": {
+      "bars": 35040,
+      "entries_calibration": 327,
+      "entries_embargo_excluded": 1
+    },
+    "Volatility_75_(1s)_Index": {
+      "bars": 35040,
+      "entries_calibration": 334,
+      "entries_embargo_excluded": 1
+    },
+    "Jump_10_Index": {
+      "bars": 35040,
+      "entries_calibration": 319,
+      "entries_embargo_excluded": 0
+    },
+    "Jump_25_Index": {
+      "bars": 35040,
+      "entries_calibration": 312,
+      "entries_embargo_excluded": 0
+    },
+    "Jump_50_Index": {
+      "bars": 35040,
+      "entries_calibration": 317,
+      "entries_embargo_excluded": 0
+    },
+    "Jump_75_Index": {
+      "bars": 35040,
+      "entries_calibration": 326,
+      "entries_embargo_excluded": 0
+    },
+    "AAL.OQ": {
+      "bars": 6502,
+      "entries_calibration": 50,
+      "entries_embargo_excluded": 0
+    }
+  },
+  "errors": {},
+  "total_entries_calibration": 6698,
+  "expected_entries_validation_same_duration": 6698,
+  "meets_100_trades_per_pooled_test": true
+}
