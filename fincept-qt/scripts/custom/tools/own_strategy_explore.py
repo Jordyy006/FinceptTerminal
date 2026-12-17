@@ -219,8 +219,7 @@ def main() -> int:
             atr = x.atr_series(m15)
             h1b = ce.LazyBias(h1, "H1")
             funnel = {k: 0 for k in ("no_next_bar", "no_atr",
-                                     "annulled_h3_entry_bar",
-                                     "excluded_small_stop",
+                                                                          "excluded_small_stop",
                                      "excluded_cost_guard", "bad_geometry")}
             for sig in sig_disp_cont(m15, h1b):
                 t = ce.outcome_trade(m15, med, point, atr, sig, funnel)
