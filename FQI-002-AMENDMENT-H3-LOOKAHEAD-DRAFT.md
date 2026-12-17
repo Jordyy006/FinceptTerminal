@@ -1,7 +1,8 @@
 # FQI-002 - Amendement proposé : fuite d'information du filtre H3 (BROUILLON)
 
-Statut : **proposition soumise au décideur, non appliquée.** Rien dans ce
-document n'est en vigueur tant qu'il n'est pas approuvé par écrit.
+Statut : **DÉCISIONS PRISES par le décideur le 2026-12-18** (voir §7).
+Ce document reste le brouillon de référence ; les décisions ci-dessous
+sont en vigueur pour la suite des travaux.
 
 ## 1. Constat
 
@@ -78,3 +79,16 @@ ce que rien dans les définitions ne soutient.
    éloigné est déjà franchi - équivalent au comportement du détecteur).
 2. Option A ou B.
 3. Après approbation : inscription des tests du Lot B dans la CI de `main`.
+
+## 7. Décisions enregistrées (2026-12-18)
+
+- **Règle H3 : suppression** de l'annulation sur la barre d'entrée
+  (déjà appliquée sur `fix/h3-lookahead`).
+- **Nature : nouvel essai (option B).** Le H3 corrigé constitue l'essai
+  **002-S2** ; budget porté à **N=7**, α/essai = 0,05/7 ≈ **0,007143**
+  pour toute lecture confirmatoire sous cet amendement. 002-S est clos
+  avec des résultats invalides ; l'amendement poolé reste suspendu.
+- **CI : approuvé** - les tests de causalité et de contrôle négatif
+  rapide sont inscrits dans la liste de `build-cpp.yml`.
+- **002-S / poolé** : invalidation et suspension entérinées (addendum).
+- **Lot E** : poursuite autorisée vers les familles à états.
