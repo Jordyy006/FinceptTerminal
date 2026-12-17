@@ -410,6 +410,15 @@ def history(days: int = 30, symbol: str | None = None) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     _args = list(sys.argv[1:]) if argv is None else list(argv)
+    if "--validation-collect" in _args:
+        # PRE-FNCPT-002 validation forward collection (locked 002-S
+        # perimeter), delegated to tools/validation_collect.py.
+        _tools = str(Path(__file__).resolve().parents[2] / "tools")
+        if _tools not in sys.path:
+            sys.path.insert(0, _tools)
+        import validation_collect
+        rest = [a for a in _args if a != "--validation-collect"]
+        return validation_collect.main(rest)
     if "--calibration-collect" in _args:
         # PRE-FNCPT-002 G2 live collection, delegated to the audited
         # driver in tools/ (read-only copy_rates_range via the adapter;
