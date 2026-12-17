@@ -111,7 +111,13 @@ def main() -> int:
     tests = []  # (symbol, metric, param, value, z, p, note)
     per_symbol = {}
     for coll, name, group in sorted(symbols, key=lambda s: s[1]):
-        m15, _ = ce.load_candles(coll, name, "M15")
+        try:
+            m15, _ = ce.load_candles(coll, name, "M15")
+        except FileNotFoundError:
+            per_symbol[name] = {"group": group, "bars": 0,
+                                "skipped": "no M15 export in window (empty series)"}
+            print(name, "SKIPPED (no data)", flush=True)
+            continue
         closes = np.array([c.close for c in m15])
         if len(closes) < 100:
             per_symbol[name] = {"group": group, "bars": len(closes),
