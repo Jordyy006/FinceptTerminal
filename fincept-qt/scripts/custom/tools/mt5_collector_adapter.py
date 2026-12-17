@@ -40,6 +40,13 @@ class Mt5Source:
         self._mt5 = mt5_module
 
     def fetch(self, symbol, timeframe, start_utc, end_utc):
+        # Invisible Market Watch symbols refuse copy_rates_range; select
+        # first (no-op when already visible; fakes without the method are
+        # tolerated). Selection changes no trading state.
+        try:
+            self._mt5.symbol_select(symbol, True)
+        except Exception:
+            pass
         const = getattr(self._mt5, TIMEFRAME_CONSTANTS[timeframe])
         rates = self._mt5.copy_rates_range(symbol, const, start_utc, end_utc)
         if rates is None:
