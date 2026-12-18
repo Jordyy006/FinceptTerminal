@@ -1,9 +1,16 @@
-# FQI-002 - Protocole Drift Switch (NON GELÉ, brouillon soumis au décideur)
+# FQI-002 - Protocole Drift Switch (GELÉ le 2026-12-18)
 
-Statut : **brouillon prêt à geler, en attente de décision.** Aucune collecte
-de validation sous ce protocole n'est autorisée avant signature + gel par
-hash. Le détecteur existe déjà (`detect_drift`, paramètres convertis par
-`timeframe_params`) ; ce document fige son **application confirmée** future.
+Statut : **GELÉ le 2026-12-18 par décision du décideur** (« le 5 fais le
+aussi » : timeframe candidat M5 approuvé, gel du protocole ordonné).
+Aucune collecte de validation sous ce protocole avant le début de fenêtre
+ci-dessous (§4) ; aucune modification des paramètres ensuite sans
+nouvel amendement hashé. Le détecteur existe déjà (`detect_drift`,
+paramètres convertis par `timeframe_params`).
+
+Hashes au gel (code, branche de consolidation FQI-002-10) :
+- `smc_experimental.py` : `eec40397dbf3334814be71775ef11cee5d9acde0af42ee604b27d034cb5260b1`
+- `timeframe_params.py` : `8c7e04ba2d375648ca12172aae5409f7db8106557675c011cff276cff006f304`
+- `calibration_eval.py` : `de89854918cd8c1182042b821c9eba6f6694f1e324ec803d5aa609b80ce18438`
 
 ## 1. Timeframe candidat unique : M5
 
@@ -76,8 +83,9 @@ l'amendement, percentile 99 du hasard dépassé, drawdown ≤ seuil gelé,
 N effectif atteint, stabilité des 2 sous-périodes, coûts dégradés > 0,
 audit de fuite clos. `EDGE` seul ne vaut jamais `VALIDATED`.
 
-## 6. Décision demandée
+## 6. Décision enregistrée
 
-Approuver ce timeframe candidat (M5) et le principe du gel, ou renvoyer
-un autre timeframe avec justification mécanique — jamais un choix sur
-performance mesurée.
+Timeframe candidat **M5 approuvé** et gel ordonné par le décideur le
+2026-12-18 (« le 5 fais le aussi »). Lecture unique planifiée au plus tôt
+**2027-06-19** (fenêtre forward de 6 mois à partir du gel du 2026-12-18,
+embargo 24 h inclus). Aucune lecture intermédiaire.
