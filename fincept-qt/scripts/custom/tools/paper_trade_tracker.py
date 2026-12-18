@@ -138,14 +138,19 @@ def journal_stats():
 
 
 def close_position(pos, m15_by_ts, now_ts):
-    """Return exit dict or None while the position is still open."""
+    """Exit over the frozen horizon window [entry, entry+20 bars).
+
+    Mirrors calibration_eval.simulate exactly (Lot B equivalence is
+    unit-tested): the entry bar IS evaluated (fills happen at its open,
+    stop/target are checked over its range), gap fills at the open,
+    intrabar stop before target, time exit at the last window close.
+    """
     entry_ts = datetime.fromisoformat(pos["entry_ts"].replace("Z", "+00:00"))
-    deadline = entry_ts + timedelta(minutes=15 * HORIZON)
+    end = entry_ts + timedelta(minutes=15 * HORIZON)
+    window = [c for c in m15_by_ts
+              if entry_ts <= parse_timestamp(c.timestamp) < end]
     direction = pos["direction"]
-    for c in m15_by_ts:
-        ts = parse_timestamp(c.timestamp)
-        if ts <= entry_ts:
-            continue
+    for c in window:
         if direction > 0:
             if c.open <= pos["stop"]:
                 return {"exit_ts": c.timestamp, "exit_price": c.open, "reason": "gap_stop"}
@@ -164,8 +169,9 @@ def close_position(pos, m15_by_ts, now_ts):
                 return {"exit_ts": c.timestamp, "exit_price": pos["stop"], "reason": "stop"}
             if c.low <= pos["target"]:
                 return {"exit_ts": c.timestamp, "exit_price": pos["target"], "reason": "target"}
-        if ts >= deadline:
-            return {"exit_ts": c.timestamp, "exit_price": c.close, "reason": "time"}
+    if window:
+        last = window[-1]
+        return {"exit_ts": last.timestamp, "exit_price": last.close, "reason": "time"}
     return None
 
 

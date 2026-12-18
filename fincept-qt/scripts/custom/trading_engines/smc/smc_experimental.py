@@ -87,8 +87,8 @@ class BiasLookup:
         return self._biases[i] if i >= 0 else "neutral"
 
 
-def _close_ts(candles: Sequence[Candle], i: int) -> datetime:
-    return parse_timestamp(candles[i].timestamp) + timedelta(minutes=15)
+def _close_ts(candles: Sequence[Candle], i: int, tf: str = "M15") -> datetime:
+    return parse_timestamp(candles[i].timestamp) + timedelta(minutes=tp.minutes(tf))
 
 
 def detect_h1(m15: Sequence[Candle], h1: BiasLookup, h4: BiasLookup, tf: str = "M15") -> list[Signal]:
@@ -108,7 +108,7 @@ def detect_h1(m15: Sequence[Candle], h1: BiasLookup, h4: BiasLookup, tf: str = "
         if not cands:
             continue
         ob = max(cands, key=lambda z: z.created_index)
-        ts = _close_ts(m15, ev.index)
+        ts = _close_ts(m15, ev.index, tf)
         if h1.at(ts) != ev.direction or h4.at(ts) != ev.direction:
             continue
         buf = STOP_BUFFER_ATR * atr[ev.index]
@@ -147,7 +147,7 @@ def detect_h2(m15: Sequence[Candle], h1: BiasLookup, tf: str = "M15") -> list[Si
             extreme = min(x.low for x in m15[lo:d])
             if not extreme < refs[-1].price:
                 continue
-            if h1.at(_close_ts(m15, d)) == "bearish":
+            if h1.at(_close_ts(m15, d, tf)) == "bearish":
                 continue
             mid = (c.open + c.close) / 2.0
             trigger = None
@@ -173,7 +173,7 @@ def detect_h2(m15: Sequence[Candle], h1: BiasLookup, tf: str = "M15") -> list[Si
             extreme = max(x.high for x in m15[lo:d])
             if not extreme > refs[-1].price:
                 continue
-            if h1.at(_close_ts(m15, d)) == "bullish":
+            if h1.at(_close_ts(m15, d, tf)) == "bullish":
                 continue
             mid = (c.open + c.close) / 2.0
             trigger = None
@@ -221,7 +221,7 @@ def detect_h3(m15: Sequence[Candle], h1: BiasLookup, h4: BiasLookup, tf: str = "
             if touched:
                 if atr[j] is None:
                     break
-                ts = _close_ts(m15, j)
+                ts = _close_ts(m15, j, tf)
                 if h1.at(ts) == z.direction and h4.at(ts) == z.direction:
                     buf = STOP_BUFFER_ATR * atr[j]
                     stop = (z.low - buf) if sign > 0 else (z.high + buf)
