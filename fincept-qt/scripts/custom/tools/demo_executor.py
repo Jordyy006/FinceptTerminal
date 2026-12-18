@@ -37,7 +37,6 @@ import risk_sizing  # noqa: E402
 
 MAGIC = 20261217
 COMMENT = "FQI002-DEMO"
-TRADE_MODE_DEMO = 2
 TRADE_RETCODE_DONE = 10009
 
 
@@ -62,8 +61,12 @@ def assert_demo(mt5) -> object:
     acc = mt5.account_info()
     if acc is None:
         raise Refusal("account_info unavailable")
-    if int(getattr(acc, "trade_mode", -1)) != TRADE_MODE_DEMO:
-        raise Refusal(f"account is not DEMO (trade_mode={getattr(acc, 'trade_mode', None)})")
+    # Compare against the PACKAGE's own constant: builds differ in the
+    # numeric enum (verified live: this package DEMO=0, REAL=2).
+    expected = int(getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", 2))
+    if int(getattr(acc, "trade_mode", -1)) != expected:
+        raise Refusal(f"account is not DEMO (trade_mode={getattr(acc, 'trade_mode', None)}, "
+                      f"demo constant={expected})")
     return acc
 
 
@@ -224,12 +227,16 @@ def main(argv=None) -> int:
     ap.add_argument("--risk-pct", type=float, default=0.25)
     ap.add_argument("--confirm-demo", action="store_true")
     ap.add_argument("--close-ticket", type=int, default=None)
+    ap.add_argument("--terminal-path", default=None,
+                    help="explicit terminal64.exe path (multiple installs: "
+                         "plain initialize() may attach to the wrong one)")
     demo_dir = root_dir() / "FINCEPT-DEMO"
     ap.add_argument("--journal", default=str(demo_dir / "demo_orders.jsonl"))
     ap.add_argument("--kill-switch", default=str(demo_dir / "KILL_SWITCH"))
     a = ap.parse_args(argv)
     import MetaTrader5 as mt5
-    if not mt5.initialize():
+    _init = mt5.initialize(path=a.terminal_path) if a.terminal_path else mt5.initialize()
+    if not _init:
         print(json.dumps({"status": "REFUSED",
                           "reason": f"initialize failed: {mt5.last_error()}"}))
         return 2

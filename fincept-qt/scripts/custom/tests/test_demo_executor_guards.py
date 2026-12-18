@@ -23,7 +23,9 @@ def check(name, ok, detail=""):
 
 
 class FakeMT5:
-    def __init__(self, trade_mode=2, deals=(), positions=()):
+    ACCOUNT_TRADE_MODE_DEMO = 0  # this package build: DEMO=0, REAL=2
+
+    def __init__(self, trade_mode=0, deals=(), positions=()):
         self.sent = []
         self._acc = SimpleNamespace(trade_mode=trade_mode, balance=10000.0,
                                     equity=10000.0)
@@ -79,8 +81,8 @@ with tempfile.TemporaryDirectory() as td:
                                            journal_path=journal, **KW))
     check("nothing sent without confirm", fake.sent == [])
 
-    fake = FakeMT5(trade_mode=0)
-    expect_refusal("refuses REAL account (trade_mode=0)",
+    fake = FakeMT5(trade_mode=2)
+    expect_refusal("refuses REAL account (trade_mode=2)",
                    lambda: ex.execute_demo(fake, confirm_demo=True,
                                            journal_path=journal, **KW))
     check("nothing sent on real account", fake.sent == [])
