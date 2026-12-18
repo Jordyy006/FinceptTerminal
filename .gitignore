@@ -197,3 +197,10 @@ fincept-qt/docs/CRYPTO_WALLET_CONNECT.md
 !**/README.md
 # Validation unlock tokens (decider-gated, never committed)
 VALIDATION_UNLOCKED*
+
+# Demo execution journal + local config (FQI-002-11 Lot C: never committed)
+FINCEPT-DEMO/
+demo_orders.jsonl
+demo_orders.jsonl.*
+.env
+*.local.json
