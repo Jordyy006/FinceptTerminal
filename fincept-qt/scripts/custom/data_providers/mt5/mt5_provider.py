@@ -410,6 +410,34 @@ def history(days: int = 30, symbol: str | None = None) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     _args = list(sys.argv[1:]) if argv is None else list(argv)
+    if "--order-mgr" in _args:
+        _tools = str(Path(__file__).resolve().parents[2] / "tools")
+        if _tools not in sys.path:
+            sys.path.insert(0, _tools)
+        import order_manager
+        rest = [a for a in _args if a != "--order-mgr"]
+        return order_manager.main(rest)
+    if "--demo-exec" in _args:
+        _tools = str(Path(__file__).resolve().parents[2] / "tools")
+        if _tools not in sys.path:
+            sys.path.insert(0, _tools)
+        import demo_executor
+        rest = [a for a in _args if a != "--demo-exec"]
+        return demo_executor.main(rest)
+    if "--feasibility" in _args:
+        _tools = str(Path(__file__).resolve().parents[2] / "tools")
+        if _tools not in sys.path:
+            sys.path.insert(0, _tools)
+        import feasibility_table
+        rest = [a for a in _args if a != "--feasibility"]
+        return feasibility_table.main(rest)
+    if "--paper-trade" in _args:
+        _tools = str(Path(__file__).resolve().parents[2] / "tools")
+        if _tools not in sys.path:
+            sys.path.insert(0, _tools)
+        import paper_trade_tracker
+        rest = [a for a in _args if a != "--paper-trade"]
+        return paper_trade_tracker.main(rest)
     if "--validation-collect" in _args:
         # PRE-FNCPT-002 validation forward collection (locked 002-S
         # perimeter), delegated to tools/validation_collect.py.

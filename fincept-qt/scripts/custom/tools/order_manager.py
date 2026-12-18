@@ -209,3 +209,81 @@ class OrderManager:
         return {"ok": not problems, "problems": problems,
                 "open_system_positions": len(
                     [p for p in positions if int(getattr(p, "magic", -1)) == MAGIC])}
+
+
+def main(argv=None) -> int:
+    """Manual CLI: plan/validate/submit/close/reconcile/status per intent."""
+    import argparse
+    import os
+    ap = argparse.ArgumentParser()
+    ap.add_argument("verb", choices=["plan", "validate", "submit", "close",
+                                     "reconcile", "status"])
+    ap.add_argument("--intent-id", default=None)
+    ap.add_argument("--symbol", default=None)
+    ap.add_argument("--side", choices=["buy", "sell"], default=None)
+    ap.add_argument("--stop", type=float, default=None)
+    ap.add_argument("--target", type=float, default=None)
+    ap.add_argument("--capital-allocated", type=float, default=1000.0)
+    ap.add_argument("--risk-pct", type=float, default=0.25)
+    ap.add_argument("--equity", type=float, default=0.0)
+    ap.add_argument("--ticket", type=int, default=None)
+    ap.add_argument("--confirm-demo", action="store_true")
+    ap.add_argument("--journal", default=None)
+    ap.add_argument("--kill-switch", default=None)
+    ap.add_argument("--terminal-path", default=None)
+    a = ap.parse_args(argv)
+    journal_path = a.journal or os.environ.get("FINCEPT_DEMO_JOURNAL")
+    if not journal_path:
+        print(json.dumps({"status": "REFUSED",
+                          "reason": "journal path required (env FINCEPT_DEMO_JOURNAL)"}))
+        return 2
+    mt5 = None
+    if a.verb in ("submit", "close", "reconcile"):
+        import MetaTrader5 as mt5mod
+        mt5 = mt5mod
+        _path = a.terminal_path or os.environ.get("FINCEPT_MT5_TERMINAL_PATH")
+        if not _path:
+            print(json.dumps({"status": "REFUSED",
+                              "reason": "terminal path required (--terminal-path or env)"}))
+            return 2
+        if not mt5.initialize(path=_path):
+            print(json.dumps({"status": "REFUSED",
+                              "reason": f"initialize failed: {mt5.last_error()}"}))
+            return 2
+    try:
+        mgr = OrderManager(journal_path, mt5=mt5)
+        if a.verb == "plan":
+            intent = {"symbol": a.symbol, "side": +1 if a.side == "buy" else -1,
+                      "stop": a.stop, "target": a.target,
+                      "capital_allocated": a.capital_allocated,
+                      "risk_pct": a.risk_pct}
+            if None in (a.symbol, a.side, a.stop, a.target, ):
+                raise OMRefusal("plan requires --symbol/--side/--stop/--target")
+            mgr.plan(a.intent_id, intent)
+            out = {"status": "PLANNED", "intent_id": a.intent_id}
+        elif a.verb == "validate":
+            mgr.validate(a.intent_id, capital_allocated=a.capital_allocated,
+                         equity=a.equity or a.capital_allocated)
+            out = {"status": mgr.intents[a.intent_id]["state"]}
+        elif a.verb == "submit":
+            out = mgr.submit(a.intent_id, confirm_demo=a.confirm_demo,
+                             kill_switch_path=a.kill_switch)
+        elif a.verb == "close":
+            out = mgr.close(a.intent_id, a.ticket, confirm_demo=a.confirm_demo,
+                            kill_switch_path=a.kill_switch)
+        elif a.verb == "reconcile":
+            out = mgr.reconcile()
+        else:
+            out = {"intents": {k: v["state"] for k, v in mgr.intents.items()}}
+        print(json.dumps(out, indent=1, default=str))
+        return 0
+    except (OMRefusal, ex.Refusal) as exc:
+        print(json.dumps({"status": "REFUSED", "reason": str(exc)}))
+        return 2
+    finally:
+        if mt5 is not None:
+            mt5.shutdown()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
