@@ -116,5 +116,19 @@ a = {key(s) for s in x.detect_h2(full, StubBias("bullish")) if s.signal_index < 
 b = {key(s) for s in x.detect_h2(pref, StubBias("bullish"))}
 check("H2 prefix invariance", a == b and len(a) >= 1)
 
+# --- DRIFT: persistent 8-bar drift triggers, cooldown spaces signals -----
+rows = []
+p = 100.0
+for _ in range(60):
+    rows.append((p, p + 0.3, p - 0.1, p + 0.25))
+    p += 0.25
+drift_sigs = x.detect_drift(series(rows))
+check("DRIFT signals on persistent drift",
+      len(drift_sigs) >= 1 and all(s.direction == +1 for s in drift_sigs))
+gaps = [b.signal_index - a.signal_index for a, b in zip(drift_sigs, drift_sigs[1:])]
+check("DRIFT cooldown 20 bars between signals", all(g > 20 for g in gaps))
+check("DRIFT silent on flat series",
+      not x.detect_drift(series(flat(40, base=100.0))))
+
 print(f"{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)
