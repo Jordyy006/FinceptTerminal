@@ -1,8 +1,8 @@
 # D-6a - Amendement borné à D-6 : exécution démo manuelle supervisée (BROUILLON NON SIGNÉ)
 
-Statut : **brouillon soumis à signature du décideur.** Tant qu'il n'est pas
-signé et daté ci-dessous, D-6 reste intégrale et aucun nouvel ordre démo
-ne doit être envoyé par le script.
+Statut : **SIGNÉ par le décideur le 2026-12-18** (voir §6). En vigueur
+dans le périmètre borné ci-dessous jusqu'au 2027-03-31 sauf révocation.
+Le reste de D-6 demeure intégral.
 
 ## 0. Autorisation déjà exercée (reproduction mot pour mot)
 
@@ -65,16 +65,19 @@ Après signature : ajouter une entrée datée dans `SMC_02B_DECISIONS.md`
 (référence D-6a + périmètre ci-dessus), sans rien changer d'autre à ce
 fichier ni au protocole gelé.
 
-## 5. Décisions numériques attendues avec la signature
+## 5. Décisions numériques (prises le 2026-12-18)
 
 | # | Décision |
 |---|---|
-| 2 | Capital alloué (proposé : 1 000 USD) et risque/order (proposé : 0,25 %) |
-| 3 | Liste blanche de symboles et plafonds (proposés : 1 position/symbole, max 1 simultanée, perte journalière 2 %) |
-|   | Validité (proposée : jusqu'au 2027-03-31) |
+| 2 | Capital alloué et % risque : **décidés par le décideur à chaque session de trading** (paramètres de lancement), défauts du script 1 000 USD / 0,25 %, plafonds durs du code inchangés (refus au-delà des gardes) |
+| 3 | Liste blanche : Volatility 75 (1s) Index, Drift Switch Index 10/20/30. Plafonds : 1 position/symbole, 1 position simultanée (défaut code), perte journalière 2 % du capital alloué |
+|   | Validité : jusqu'au 2027-03-31 inclus |
 
 ## 6. Signature
 
-Décideur : ______________________________ Date : ____________
+Décideur : Jordy (approbation par message du 2026-12-18 : « j'accepte le 1 »,
+le point 2 relevant d'une décision par session, le point 3 délégué au choix
+de l'agent dans les bornes proposées, fusions approuvées pour les PRs #10-#13)
+Date : 2026-12-18
 
 (En l'absence de signature, ce document n'autorise rien.)
