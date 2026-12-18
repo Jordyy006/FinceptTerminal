@@ -129,6 +129,8 @@ with tempfile.TemporaryDirectory() as td:
     check("request carries magic, SL/TP and BUY type",
           req["magic"] == ex.MAGIC and req["type"] == 0
           and req["sl"] == KW["stop"] and req["tp"] == KW["target"])
+    check("filling mode IOC for bitmask-excluding-FOK symbol (fake mode=2)",
+          req["type_filling"] == 1, f"type_filling={req.get('type_filling')}")
     check("volume from allocated-capital sizing (0.25% of 1000, risk 15.92)",
           abs(req["volume"] - 0.15) < 1e-9, f"volume={req['volume']}")
     phases = [json.loads(l)["phase"] for l in journal.read_text().splitlines() if l.strip()]

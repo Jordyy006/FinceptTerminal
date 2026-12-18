@@ -90,12 +90,16 @@ def today_system_pnl(mt5, magic=MAGIC):
 
 
 def _filling_mode(info) -> int:
+    # symbol_info.filling_mode is a BITMASK of allowed modes
+    # (1=FOK, 2=IOC); order type_filling: FOK=0, IOC=1, RETURN=2.
+    # Verified live 2026-12-18: sending RETURN to an IOC-only symbol
+    # returns retcode 10030 (unsupported filling mode).
     mode = int(getattr(info, "filling_mode", 0) or 0)
-    if mode & 2:
-        return 2  # RETURN
     if mode & 1:
+        return 0  # FOK
+    if mode & 2:
         return 1  # IOC
-    return 0      # FOK
+    return 2      # RETURN (exchange-style fallback)
 
 
 def preflight(mt5, *, symbol, side, stop, target, capital_allocated,
