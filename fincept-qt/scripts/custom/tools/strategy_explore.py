@@ -211,8 +211,7 @@ def main() -> int:
         h1b = ce.LazyBias(h1_c, "H1")
         h4b = ce.LazyBias(h4_c, "H4")
         funnel_template = {k: 0 for k in ("no_next_bar", "no_atr",
-                                          "annulled_h3_entry_bar",
-                                          "excluded_small_stop",
+                                                                                    "excluded_small_stop",
                                           "excluded_cost_guard",
                                           "bad_geometry")}
         per_strat = {}

@@ -143,14 +143,13 @@ def outcome_trade(m15, spreads_median_pts, point, atr, sig, funnel):
     if atr_sig is None:
         funnel["no_atr"] += 1
         return None
+    # No entry-bar annulment for H3: the entry is at this bar's OPEN, so its
+    # close is future information (FQI-002-09 look-ahead). The causal
+    # invalidation already lives in the detector: detect_h3 breaks without a
+    # signal when the touch bar closes beyond the far edge, i.e. at signal
+    # close - before entry. Keeping the old check made H3 profitable on pure
+    # random walks (negative control: +0.30R, lb>0, PROMISING).
     entry_price = m15[entry_idx].open
-    far_edge = sig.stop_level + sig.direction * x.STOP_BUFFER_ATR * atr_sig
-    if sig.detector == "H3":
-        went_beyond = (m15[entry_idx].close < far_edge) if sig.direction > 0 \
-            else (m15[entry_idx].close > far_edge)
-        if went_beyond:
-            funnel["annulled_h3_entry_bar"] += 1
-            return None
     risk = abs(entry_price - sig.stop_level)
     if risk < MIN_STOP_ATR * atr_sig:
         funnel["excluded_small_stop"] += 1
@@ -341,8 +340,7 @@ def main() -> int:
             h1b = LazyBias(data["h1"], "H1")
             h4b = LazyBias(data["h4"], "H4")
             funnel = {d: {k: 0 for k in ("no_next_bar", "no_atr",
-                                          "annulled_h3_entry_bar",
-                                          "excluded_small_stop",
+                                                                                    "excluded_small_stop",
                                           "excluded_cost_guard",
                                           "bad_geometry")}
                       for d in ("H1", "H2", "H3")}

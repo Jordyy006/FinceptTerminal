@@ -36,7 +36,7 @@ ce.BOOTSTRAP_DRAWS = 2000
 SPLIT = datetime(2025, 9, 12, tzinfo=timezone.utc)
 CALIB = ce.REPO.parents[1] / "SMC-LONG-HISTORY" / "PRE-FNCPT-002-calibration"
 FXSYMS = ["EURUSD", "GBPUSD"]
-FUNNEL_KEYS = ("no_next_bar", "no_atr", "annulled_h3_entry_bar",
+FUNNEL_KEYS = ("no_next_bar", "no_atr", 
                "excluded_small_stop", "excluded_cost_guard", "bad_geometry")
 
 

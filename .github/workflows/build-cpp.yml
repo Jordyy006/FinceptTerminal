@@ -116,7 +116,7 @@ jobs:
                    tests/test_intel_hub.py tests/test_workspace.py \
                    tests/test_research_workflow.py tests/test_mt5_batch.py \
                    tests/test_monitor_events.py tests/test_monitor_qualification.py \
-                   tests/test_no_edge_cpp.py tests/test_risk_guard.py tests/test_disclaimers.py tests/test_mt5_offset.py tests/test_zone_select_identity.py tests/test_validator_zone_mode.py tests/test_scanner_ob_mode.py tests/test_harness_lock.py tests/test_provenance.py tests/test_smc_lifecycle.py tests/test_smc_contract.py tests/test_monitor_guard.py tests/test_collector.py tests/test_mt5_adapter.py tests/test_sync_bootstrap.py; do
+                   tests/test_no_edge_cpp.py tests/test_risk_guard.py tests/test_disclaimers.py tests/test_mt5_offset.py tests/test_zone_select_identity.py tests/test_validator_zone_mode.py tests/test_scanner_ob_mode.py tests/test_harness_lock.py tests/test_provenance.py tests/test_smc_lifecycle.py tests/test_smc_contract.py tests/test_monitor_guard.py tests/test_collector.py tests/test_mt5_adapter.py tests/test_sync_bootstrap.py tests/test_smc_experimental.py tests/test_causal_prefix.py tests/test_negative_control_fast.py; do
             echo "===== $t ====="
             "$PY" "$t"
           done
