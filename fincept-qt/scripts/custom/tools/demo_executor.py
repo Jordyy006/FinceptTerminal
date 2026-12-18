@@ -126,6 +126,10 @@ def preflight(mt5, *, symbol, side, stop, target, capital_allocated,
         raise Refusal("incoherent long levels: need stop < entry < target")
     if side < 0 and not (target < entry < stop):
         raise Refusal("incoherent short levels: need target < entry < stop")
+    min_dist = float(getattr(info, "stops_level", 0) or 0) * float(info.point)
+    if min_dist > 0 and min(abs(entry - stop), abs(target - entry)) < min_dist:
+        raise Refusal(f"levels inside broker stops_level "
+                      f"({min_dist:.5f} price units); broker would reject 10016")
     sizing = risk_sizing.size_position(
         capital_allocated=capital_allocated, equity=float(acc.equity),
         risk_pct=risk_pct, entry_price=entry, stop_price=stop,
