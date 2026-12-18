@@ -227,6 +227,42 @@ def detect_h3(m15: Sequence[Candle], h1: BiasLookup, h4: BiasLookup) -> list[Sig
     return out
 
 
+DRIFT_WINDOW = 8
+DRIFT_THRESH_ATR = 1.0
+DRIFT_COOLDOWN_BARS = 20
+
+
+def detect_drift(m15: Sequence[Candle]) -> list[Signal]:
+    """Drift-regime persistence (FQI-002-DRIFT-SWITCH-PROTOCOL-DRAFT v1).
+
+    Drift score S = close[t] - close[t-8]; enter in sign(S) when
+    |S| > 1.0 * ATR14(M15). One signal per threshold crossing episode:
+    cooldown of 20 bars after each signal (the frozen horizon), so a
+    persistent regime yields spaced entries, never a stack. Stop beyond
+    the 8-bar extreme +- 0.25*ATR buffer. Causal: uses bars <= t only.
+    """
+    if len(m15) <= DRIFT_WINDOW + 1:
+        return []
+    atr = atr_series(m15)
+    out: list[Signal] = []
+    cooldown_until = -1
+    for t in range(DRIFT_WINDOW, len(m15)):
+        if t <= cooldown_until or atr[t] is None:
+            continue
+        score = m15[t].close - m15[t - DRIFT_WINDOW].close
+        if abs(score) <= DRIFT_THRESH_ATR * atr[t]:
+            continue
+        direction = +1 if score > 0 else -1
+        seg = m15[t - DRIFT_WINDOW + 1:t + 1]
+        buf = STOP_BUFFER_ATR * atr[t]
+        stop = (min(c.low for c in seg) - buf) if direction > 0 \
+            else (max(c.high for c in seg) + buf)
+        out.append(Signal("DRIFT", m15[0].symbol, t, direction, stop,
+                          f"drift8@{t}"))
+        cooldown_until = t + DRIFT_COOLDOWN_BARS
+    return out
+
+
 def detect_all(m15: Sequence[Candle], h1_candles: Sequence[Candle],
                h4_candles: Sequence[Candle]) -> list[Signal]:
     h1 = BiasLookup(h1_candles, "H1")
