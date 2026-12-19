@@ -55,6 +55,8 @@ def main(argv=None) -> int:
     p.add_argument("--start", default=DEFAULT_START)
     p.add_argument("--end", default=None, help="ISO end (default: now)")
     p.add_argument("--out", default="PRE-FNCPT-002-validation-S")
+    p.add_argument("--timeframes", default=",".join(TIMEFRAMES),
+                   help="comma list, e.g. M5 for the frozen Drift protocol")
     a = p.parse_args(argv)
     start = parse_iso(a.start)
     end = parse_iso(a.end) if a.end else datetime.now(timezone.utc)
@@ -85,8 +87,10 @@ def main(argv=None) -> int:
                 print(json.dumps({"status": "REFUSED",
                                   "reason": f"unknown symbol {symbol}"}))
                 return 2
-            catalog[symbol] = {"timeframes": TIMEFRAMES, "category": "synthetic",
-                               "point": float(info.point)}
+            catalog[symbol] = {
+                "timeframes": [t.strip() for t in a.timeframes.split(",") if t.strip()],
+                "category": "synthetic",
+                "point": float(info.point)}
         out_dir = collection_root() / a.out
         manifest = collector.collect(
             Mt5Source(mt5), catalog, start, end, out_dir,
