@@ -1,5 +1,6 @@
 """Source guard for the P4.1 monitor module: no LLM, no order path, one bus."""
 
+from pathlib import Path
 import sys
 
 from _harness import ROOT, run
@@ -83,6 +84,22 @@ def test_dashboard_is_registered_once():
     text = (ROOT.parent.parent / "src" / "app" / "WindowFrame_Setup.cpp").read_text(
         encoding="utf-8")
     assert text.count('register_factory("monitor"') == 1
+
+
+def test_provider_has_no_execution_delegation():
+    # FQI-002-12: the app-facing provider (reachable from the app Python
+    # tool / MCP, hence from agents) must not delegate to the demo
+    # executor or the order manager. Execution stays manual-terminal only.
+    provider = None
+    for parent in Path(__file__).resolve().parents:
+        cand = parent / "data_providers/mt5/mt5_provider.py"
+        if cand.exists():
+            provider = cand
+            break
+    assert provider is not None, "mt5_provider.py not found from tests/"
+    text = provider.read_text(encoding="utf-8")
+    for token in ("demo_executor", "order_manager", "demo-exec", "order-mgr"):
+        assert token not in text, f"mt5_provider must not reference {token}"
 
 
 if __name__ == "__main__":

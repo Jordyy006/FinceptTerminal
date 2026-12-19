@@ -223,8 +223,8 @@ def main(argv=None) -> int:
     ap.add_argument("--side", choices=["buy", "sell"], default=None)
     ap.add_argument("--stop", type=float, default=None)
     ap.add_argument("--target", type=float, default=None)
-    ap.add_argument("--capital-allocated", type=float, default=1000.0)
-    ap.add_argument("--risk-pct", type=float, default=0.25)
+    ap.add_argument("--capital-allocated", type=float, required=True)
+    ap.add_argument("--risk-pct", type=float, required=True)
     ap.add_argument("--equity", type=float, default=0.0)
     ap.add_argument("--ticket", type=int, default=None)
     ap.add_argument("--confirm-demo", action="store_true")
@@ -232,6 +232,11 @@ def main(argv=None) -> int:
     ap.add_argument("--kill-switch", default=None)
     ap.add_argument("--terminal-path", default=None)
     a = ap.parse_args(argv)
+    if a.verb in ("submit", "close") and a.confirm_demo:
+        if input("Type DEMO to confirm demo execution: ").strip() != "DEMO":
+            print(json.dumps({"status": "REFUSED",
+                              "reason": "confirmation phrase mismatch"}))
+            return 2
     journal_path = a.journal or os.environ.get("FINCEPT_DEMO_JOURNAL")
     if not journal_path:
         print(json.dumps({"status": "REFUSED",
