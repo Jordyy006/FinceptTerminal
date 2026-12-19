@@ -338,8 +338,10 @@ def main(argv=None) -> int:
     ap.add_argument("--side", choices=["buy", "sell"], required=True)
     ap.add_argument("--stop", type=float, required=True)
     ap.add_argument("--target", type=float, required=True)
-    ap.add_argument("--capital-allocated", type=float, default=1000.0)
-    ap.add_argument("--risk-pct", type=float, default=0.25)
+    ap.add_argument("--capital-allocated", type=float, required=True,
+                    help="allocated capital in USD (no default: decided per session)")
+    ap.add_argument("--risk-pct", type=float, required=True,
+                    help="risk percent of allocated capital (no default: decided per session)")
     ap.add_argument("--confirm-demo", action="store_true")
     ap.add_argument("--intent-id", default=None)
     ap.add_argument("--close-ticket", type=int, default=None)
@@ -355,6 +357,14 @@ def main(argv=None) -> int:
     ap.add_argument("--kill-switch", default=None,
                     help="default: env FINCEPT_DEMO_KILL_SWITCH")
     a = ap.parse_args(argv)
+    if a.confirm_demo:
+        # Interactive confirmation on the operator's own terminal: the
+        # executor is deliberately NOT reachable from the app provider
+        # delegations (FQI-002-12), so a human at a keyboard must type it.
+        if input("Type DEMO to confirm demo execution: ").strip() != "DEMO":
+            print(json.dumps({"status": "REFUSED",
+                              "reason": "confirmation phrase mismatch"}))
+            return 2
     terminal_path = a.terminal_path or os.environ.get("FINCEPT_MT5_TERMINAL_PATH")
     if not terminal_path:
         print(json.dumps({"status": "REFUSED", "reason":
